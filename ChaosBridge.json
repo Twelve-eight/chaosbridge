@@ -1,0 +1,17 @@
+{
+  "id": "ChaosBridge",
+  "name": "ChaosBridge",
+  "author": "Twelve-eight",
+  "description": "Makes every modded character work with Auto-Anthonyology's random card pools. Modded characters are automatically mapped to the generated colorless pool (per-character overrides available in ChaosBridge.cfg). Requires Auto-Anthonyology for any effect; silently inactive without it.",
+  "version": "0.1.0",
+  "min_game_version": "0.111.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [
+    {
+      "id": "BaseLib",
+      "min_version": "3.4.5"
+    }
+  ],
+  "affects_gameplay": true
+}

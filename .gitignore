@@ -1,0 +1,5 @@
+.godot/
+.tmp/
+bin/
+obj/
+*.user

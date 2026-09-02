@@ -1,0 +1,68 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1" InitialTargets="CheckDependencyPaths">
+    <Import Project=".\Sts2PathDiscovery.props"/>
+    <PropertyGroup>
+        <TargetFramework>net9.0</TargetFramework>
+        <ImplicitUsings>true</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Publicize>True</Publicize>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <AppOutputBase>$(MSBuildProjectDirectory)\</AppOutputBase>
+        <PathMap>$(AppOutputBase)=.\</PathMap>
+        <GodotDisabledSourceGenerators>GodotPluginsInitializer</GodotDisabledSourceGenerators>
+        <NoWarn>$(NoWarn);MSB3270</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup Condition="Exists('$(Sts2DataDir)')" >
+        <Reference Include="0Harmony">
+            <HintPath>$(Sts2DataDir)/0Harmony.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+        <Reference Include="sts2">
+            <HintPath>$(Sts2DataDir)/sts2.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+    </ItemGroup>
+
+    <!-- AutoAnthony interop: compile-time reference only; runtime resolves to the
+         workshop-loaded assembly of the same name. Absent on a machine -> condition
+         false -> stub build (bridge disabled, mod loads harmlessly). -->
+    <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')">
+        <Reference Include="AutoAnthony">
+            <HintPath>$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+    </ItemGroup>
+    <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')">
+        <DefineConstants>$(DefineConstants);CHAOSBRIDGE_AUTOANTHONY</DefineConstants>
+    </PropertyGroup>
+    <Target Name="ReportBridgeMode" BeforeTargets="Build">
+        <Message Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')"
+                 Text="ChaosBridge: building WITH AutoAnthony interop (strong-typed bridge)."
+                 Importance="high"/>
+        <Message Condition="!Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')"
+                 Text="ChaosBridge: building STUB (AutoAnthony reference dll absent) - bridge disabled at runtime."
+                 Importance="high"/>
+    </Target>
+
+    <ItemGroup Condition="$(Publicize)">
+        <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="All"/>
+        <Publicize Include="sts2" IncludeVirtualMembers="false" IncludeCompilerGeneratedMembers="false" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Alchyr.Sts2.BaseLib" Version="3.4.5" PrivateAssets="All"/>
+    </ItemGroup>
+
+    <Target Name="CheckDependencyPaths" >
+        <Error
+            Text=" Slay the Spire 2 data not found at path '$(Sts2DataDir)'"
+            Condition="'$(Sts2DataDir)' == '' or !Exists('$(Sts2DataDir)')" />
+    </Target>
+
+    <Target Name="CopyToModsFolderOnBuild" AfterTargets="PostBuildEvent">
+        <Message Text="Copying ChaosBridge .dll and .pdb to mods folder." Importance="high" />
+        <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModsPath)$(MSBuildProjectName)/" />
+        <Copy SourceFiles="$(AssemblyName).json" DestinationFolder="$(ModsPath)$(MSBuildProjectName)/" />
+        <Copy SourceFiles="$(TargetDir)$(TargetName).pdb" DestinationFolder="$(ModsPath)$(MSBuildProjectName)/" />
+    </Target>
+</Project>
