@@ -1,0 +1,86 @@
+# DEVLOG — chaosbridge
+
+Reverse-chronological build log. Recovery anchor: this file + DEVELOP.md should be
+enough to resume with zero chat context. v0.1 history (sessions 26-28) lives in
+`sts2-spire1/DEVLOG.md`; design archive: `sts2-spire1/docs/chaosbridge-design.md`.
+
+## 2026-09-04 — v0.2.0「每角色独立卡牌池」(session: chaosbridge-v02-native)
+
+### 用户指令
+
+「抛弃 chaosbridge 的现有实现方案，开发 mod，使其能自动将[可被某角色调用的所有卡牌]
+这个集合映射到一个独立的卡牌池，以兼容 autoanthony。试想解决同卡被多角色可用的问题。」
+会话中途追加：zcode 套餐限并发 1 → 全程单线程，子代理不可用时收回主会话自做（实施）。
+
+### 语义裁决（详见 DEVELOP.md §1）
+
+- AA 生成型随机池对 modded 角色不可扩展（GeneratedCharacter 枚举 / ChaosCardRegistry
+  类型表 / CharacterComponentCatalogs 三处硬编码在 AA 程序集）→「独立池」= 角色自己的
+  原生卡池（内容 = 可被该角色调用的所有卡牌）。
+- 载体仍 Ironclad（NormalizeCharacters 剥 Colorless，SeedBeforeSingleplayerPatch 的
+  From=null 即全局 DeactivateRun）。
+- Native 模式零 getter patch：奖励/商店/生成/变形全部走角色真实卡库；Pandora 类泄漏
+  按定义消失（池内容没被换过）。
+
+### 同卡多角色问题的三规则（DEVELOP.md §4）
+
+- A: 桥永不建重复 ID 池。
+- B: `ModelDb.get_AllCardPools`/`get_AllCharacterCardPools` postfix 稳定排序
+  （引擎五池 → 自定义池按 ModelId.Entry ordinal → 七共享池），**写回私有缓存字段**
+  `_allCardPools`/`_allCharacterCardPools`（Preload 已物化，不写回只对首次读生效）。
+  引擎-only 时序列原样（原版等价）。无 AA 依赖，stub 构建也生效。
+- C: 注册期共享 ID 审计（两两 + 对引擎池），日志给出确定性归属者
+  （PoolOrder.Compare 为唯一全序，排序与审计共用）。
+
+### 实现（src/，全部本会话写入）
+
+- `Config.cs`：PoolMode 枚举（Native 默认）+ SimpleModConfig 四属性 +
+  `PerCharacterOverrides` 解析（"ENTRY=MODE;..."，坏项一次性告警）。v0.1 MappingKind
+  干净切换（旧 cfg 只存过 bool，无死别名）。override 优先于总开关（DEVELOP §5 语义）。
+- `PoolOrder.cs`：规则 B。身份快路径（getter 短路后同一实例 O(1)）；
+  Traverse 写回缓存，字段缺失一次性告警。
+- `Registry.cs`（#if 内）：懒扫描/让位/注册 + 规则 C 审计（原生池读取先于任何 patch）。
+- `PoolAssignment.cs`（#if 内）：非 Native 模式 getter prefix（= v0.1 PoolPrefix 推广）。
+- `Bootstrap.cs`：v0.2 编排；FromPostfixes 不变（引用改走 Registry）；PoolPrefix/旧配置删除。
+- 不变式全程保持：cctor 无 AA 引用；patch/反射逐点 try/catch；GetPatchInfo 让位。
+
+### 验证（诚实清单）
+
+- 构建：强引用 + stub 双形态均 0 警告 0 错误（强引用版已部署
+  `G:\steam\steamapps\common\Slay the Spire 2\mods\ChaosBridge\`）。
+- 冒烟 CB2901（--autoslay，实机 Spire1+工坊Watcher+Mesugaki 安装）：
+  - `ChaosBridge active (3 From postfixes...)` ✓
+  - BaseLib 自动补齐新配置字段并回存 ✓（旧 cfg 无损迁移实证）
+  - `deterministic pool order applied (5 custom pools sorted)` ✓
+  - 让位 4 个（Spire1 三 port + 工坊 Watcher，getter 被 Spire1 桥占用）✓
+  - `registered Watcher (SPIRE1-WATCHER) -> pool NATIVE (own library)` ✓
+    （注意：同名两类——工坊 WATCHER 被 Spire1 桥接管而让位；Spire1 内部 SPIRE1-WATCHER
+    未被其桥接管，由本桥注册）
+  - `shared-card audit: clean (1 modded pools, no shared ids)` ✓
+  - 本局为引擎 Silent（CHAOS_SILENT_* 正常出牌、奖励正常）——共存无回归 ✓
+- **PENDING（不可本机闭环，需授权）**：① NATIVE 模式端到端（需要一个未被 Spire1 桥
+  接管且可选的 modded 角色；现安装所有可选 modded 角色都归 Spire1 桥——需临时挪走
+  Spire1（v0.1 e2e 同款操作，需用户授权）或装第三方角色 mod）；② Colorless 模式
+  回归跑一把；③ MP 双端确定性（人工）。
+
+### 跨项目发现（转交 sts2-spire1）
+
+1. **Spire1 桥的 Pandora 修复在实机失效**：`WatcherCardPool.AllCards/AllCardIds`
+   patch 报 "You can only patch implemented methods... Patch the declared method
+   CardPoolModel::get_AllCards instead" —— 工坊版 WatcherCardPool 未 override 这两个
+   属性。正确修法：挂基类声明方法 + prefix 内 `__instance is WatcherCardPool` 过滤
+   （AA 的 ColorlessPoolContentsPatch 同款模式）。影响：当前实机工坊 Watcher 的
+   紫卡泄漏修复 = 未生效。
+2. AA `CaptureOriginalColorlessCards` 硬断言 65 张无色卡，实测 73（mods 向无色池加卡），
+   启动期 "Startup initialization failed without blocking game startup"（session 27
+   已知 benign 报错的新证据）；且 PreserveOriginalCards 开启时激活路径会再触发
+   （OriginalCardsForPreservedPool→Capture）→ AA+加卡 mod 组合的真隐患，AA 侧问题。
+
+### 环境备注
+
+- 构建：`NUGET_PACKAGES="G:\omp works\.npm-cache\nuget-packages" dotnet build -c Release`
+  （仓库根执行）；AutoAnthony interop dll 在 `.tmp/interop-refs/`。
+- 冒烟：`SlayTheSpire2.exe --autoslay --seed <S>`（Spire1 的 AutoSlay 门），
+  日志 `%APPDATA%\SlayTheSpire2\logs\godot.log`。同种子同角色。
+- 实机 mods：BaseLib / ChaosBridge / Mesugaki(=Regent 皮肤类，无 CharacterModel) /
+  RegentFemPortraits / Spire1 / Sts2RichPresenceFix + 工坊 Watcher。
