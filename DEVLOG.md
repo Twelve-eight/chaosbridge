@@ -4,6 +4,9 @@ Reverse-chronological build log. Recovery anchor: this file + DEVELOP.md should 
 enough to resume with zero chat context. v0.1 history (sessions 26-28) lives in
 `sts2-spire1/DEVLOG.md`; design archive: `sts2-spire1/docs/chaosbridge-design.md`.
 
+> **2026-09-04 项目已交接给 omp**。接手入口：`HANDOFF-20260904.md`（状态/待办/环境/
+> 锚点速查），基线 commit `598e7b3`。
+
 ## 2026-09-04 — v0.2.0「每角色独立卡牌池」(session: chaosbridge-v02-native)
 
 ### 用户指令
