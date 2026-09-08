@@ -64,6 +64,7 @@ public static class Bootstrap
         // Rule B is an engine-only determinism fix: it must apply (and log) even in
         // stub builds where AutoAnthony is absent, hence outside the ifdef below.
         PoolOrder.Apply(_harmony);
+        TransformBatchDedup.Apply(_harmony);
 
         TryApply();
         if (!HookApplied)
