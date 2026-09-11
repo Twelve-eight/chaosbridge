@@ -181,6 +181,8 @@ chaosbridge/src/
 ├─ Registry.cs         # 扫描与注册决策（模式解析 → 是否 patch getter；规则 C 审计）
 ├─ PoolAssignment.cs   # getter prefix（仅 Colorless/ChaosXxx 模式）；Native 模式零 patch
 ├─ PoolOrder.cs        # 规则 B：AllCardPools/AllCharacterCardPools 确定性排序 + 缓存写回（无 AA 依赖）
+ TransformBatchDedup.cs  # 规则 D:CardCmd.Transform / CardFactory.CreateRandomCardForTransform
+                        # 批量转换无放回采样(修 PandorasBox 单次开出重复 CHAOS_CARD 的缺陷)
 └─ Config.cs           # PoolMode + SimpleModConfig + 解析/迁移
 ```
 

@@ -87,3 +87,16 @@ enough to resume with zero chat context. v0.1 history (sessions 26-28) lives in
   日志 `%APPDATA%\SlayTheSpire2\logs\godot.log`。同种子同角色。
 - 实机 mods：BaseLib / ChaosBridge / Mesugaki(=Regent 皮肤类，无 CharacterModel) /
   RegentFemPortraits / Spire1 / Sts2RichPresenceFix + 工坊 Watcher。
+
+## Session 4 - 2026-09-12 (文档对齐)
+
+### 修正
+DEVELOP.md 第 6 节工程结构漏了 `src/TransformBatchDedup.cs`. 该文件是 commit
+aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
+.CreateRandomCardForTransform 的批量转换改为无放回采样, 修掉 PandorasBox 单次
+开出重复 CHAOS_CARD 的缺陷(种子 AZ49CAAUZK0F). 已补入结构图.
+
+### 遗留(未做, 记录以便续接)
+- README.md 的 Verified 章节仍把 NATIVE 端到端与 Colorless 回归标为待验证,
+  且未提 TransformBatchDedup.
+- HANDOFF-20260904.md 基于 598e7b3, 已落后 HEAD 两个提交.
