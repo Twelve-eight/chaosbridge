@@ -100,3 +100,20 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 - README.md 的 Verified 章节仍把 NATIVE 端到端与 Colorless 回归标为待验证,
   且未提 TransformBatchDedup.
 - HANDOFF-20260904.md 基于 598e7b3, 已落后 HEAD 两个提交.
+
+---
+
+## 2026-09-12 (夜) astra-advice 项 9 修复: 去重冷启动 (主会话单线)
+
+- **缺陷**: 排除集合从**空**开始, 而 DedupSample 只在非空时介入并跳过原函数——
+  没有任何路径把第一次采样结果写进集合。集合永远为空, 去重从未启动
+  (证据包探针: 12 次调用集合恒空)。这是"永远进不去"型缺陷: 只在非空集合上
+  测过滤是测不出来的, 必须从空集合走第一张+第二张。
+- **修复**: 新增 `RecordResult` postfix 于 `CardFactory.CreateRandomCardForTransform`:
+  批次内**每一次**产出 (vanilla 路径或去重路径) 都记录进批次排除集。第一张
+  播种, 第二张起前缀去重生效; 批次外无操作; 与前缀已加条目幂等。
+- **走查** (建议的最小反例): 空集第一张 → vanilla + 记录 ✓; 第二张同源 →
+  被过滤重抽 ✓; 不同源 → 不误伤 ✓; 池被排空 → 回退 vanilla (重复优于坏变形,
+  设计如此) ✓; 批次外调用 → 无操作 ✓。
+- **验证**: 隔离构建 0 错误, 已部署实机。实机验收: 单次 PandorasBox 变形
+  一批不再出现两张同卡。

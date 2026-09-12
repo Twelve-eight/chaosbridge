@@ -59,6 +59,8 @@ internal static class TransformBatchDedup
             finalizer: new HarmonyMethod(AccessTools.Method(typeof(TransformBatchDedup), nameof(BatchEnd))));
         harmony.Patch(createRandom,
             prefix: new HarmonyMethod(AccessTools.Method(typeof(TransformBatchDedup), nameof(DedupSample))));
+        harmony.Patch(createRandom,
+            postfix: new HarmonyMethod(AccessTools.Method(typeof(TransformBatchDedup), nameof(RecordResult))));
 
         Bootstrap.Log.Info("TransformBatchDedup: transform batches are now without replacement.");
     }
@@ -107,5 +109,23 @@ internal static class TransformBatchDedup
         excluded.Add(picked.Id.Entry);
         __result = original.CardScope.CreateCard(picked, original.Owner);
         return false; // skip original
+    }
+
+    /// <summary>
+    /// COLD-START FIX (astra-advice item 9, 2026-09-12): the exclusion set starts
+    /// EMPTY, and the old code only filtered when it was NON-empty - so the first
+    /// sample of every batch ran vanilla and nothing recorded its result, the set
+    /// stayed empty forever, and dedup never activated (probe: 12 calls, set empty
+    /// every time). This postfix records EVERY CreateRandomCardForTransform result
+    /// into the active batch set: the first sample seeds the exclusions, and the
+    /// dedup prefix engages from the second sample onward. Recording is a no-op
+    /// outside a batch and idempotent for cards the prefix already added.
+    /// </summary>
+    private static void RecordResult(CardModel? __result)
+    {
+        if (__result?.Id != null && ActiveBatchExclusions != null)
+        {
+            ActiveBatchExclusions.Add(__result.Id.Entry);
+        }
     }
 }
