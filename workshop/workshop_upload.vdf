@@ -1,0 +1,40 @@
+"workshopitem"
+{
+	"appid"		"2868840"
+	"contentfolder"		"G:\\omp works\\chaosbridge\\workshop\\content"
+	"previewfile"		"G:\\omp works\\chaosbridge\\workshop\\preview.png"
+	"visibility"		"0"
+	"title"		"ChaosBridge (混沌桥 - 东尼算法模组角色兼容)"
+	"description"		"[h1]ChaosBridge (混沌桥)[/h1]
+
+[b]Auto-Anthonyology(东尼算法)的模组角色兼容层[/b]:让东尼算法的混沌卡池在模组角色上正确工作,并修复跨机器的卡牌 ID 解析.
+
+[i]A compatibility layer that makes Auto-Anthonyology's chaos card pools work correctly on modded characters, plus deterministic pool ordering and transform-batch dedup.[/i]
+
+[hr]
+
+[h2]它做什么 / What it does[/h2]
+
+[list]
+[*][b]每角色独立卡池(NATIVE 模式)[/b] - 混沌局中每个角色保持[b]自己的真实卡池[/b](奖励 / 商店 / 变形都来自角色本来的牌库),而不是共享无色池;每个角色可在 ChaosBridge.cfg 中单独配置池模式
+[*][b]确定性池排序[/b] - 修复跨机器的重复卡牌 ID 解析(ModelDb 池顺序确定性)
+[*][b]变形批次去重[/b] - 潘多拉魔盒等一批变形不再产出两张相同的卡(同批次无放回采样,确定性,双端一致)
+[/list]
+
+[h2]前置依赖 / Requirements[/h2]
+
+[list]
+[*][b]必须[/b]:[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028]Auto-Anthonyology(东尼算法)[/url] - 未安装时本 mod 自动休眠,无副作用
+[*][b]必须[/b]:[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127]BaseLib[/url] 3.4.5+
+[/list]
+
+[i]工坊版 BaseLib 更新经常落后于官方 GitHub;游戏更新后若 BaseLib 报错,请到 [url=https://github.com/Alchyr/BaseLib-StS2/releases]GitHub Releases[/url] 下载最新版并取消订阅工坊版.[/i]
+
+[h2]兼容 / Compatibility[/h2]
+
+[list]
+[*]与 [b]Qurious Crafting - Relics(怪异炼化 - 遗物)[/b] 同装安全(其变形相关修复与遗物池互不干扰)
+[/list]"
+	"changenote"		"v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup."
+	"publishedfileid"		""
+}

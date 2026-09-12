@@ -1,0 +1,17 @@
+{
+  "id": "ChaosBridge",
+  "name": "ChaosBridge",
+  "author": "Twelve-eight",
+  "description": "Auto-Anthonyology compat for modded characters. v0.2: each character keeps its OWN card pool in chaos runs (NATIVE mode - rewards, shops and transforms flow from the character's real library) instead of sharing the colorless pool. Per-character pool modes in ChaosBridge.cfg; deterministic ModelDb pool ordering fixes cross-machine duplicate-card-id resolution. Requires Auto-Anthonyology for any effect; silently inactive without it.",
+  "version": "0.2.1",
+  "min_game_version": "0.111.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [
+    {
+      "id": "BaseLib",
+      "min_version": "3.4.5"
+    }
+  ],
+  "affects_gameplay": true
+}
