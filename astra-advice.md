@@ -77,3 +77,15 @@ Registry 只要 getter 有任意 Harmony patch 就放弃, 不分日志/视觉补
 CB-1 的真实去重 -> CB-3 正确池 provenance -> CB-4 每局配置契约 -> CB-5 作用范围 -> CB-2 异步/嵌套边界验证. 每次同时确认 Native 默认路径不被扩大修改.
 
 证据: `../astra-advice-evidence/2026-09-12/probe-results.json`, transform-dedup-empty-set 与 pool-order-foreign-provenance. 代码审查已排除 "看见 async 就认为 top-level sampling 必然在 await 后" 的误报, 后继模型不要又绕回去.
+
+## 附录: 先追第一次状态转移, 再追稳态
+
+通用流程见 [总建议附录](../astra-advice.md).
+
+- **集合第一次怎么变非空?** 对去重/缓存/去重请求表先手算第一次和第二次调用. 若唯一 Add 藏在非空分支, 无论后面过滤多正确都没有起点. 不用预填集合的测试绕开它.
+- **判据算出来后谁真正消费?** 排序前得到 provenance, 不代表 comparator 使用它. 沿参数追到最终比较/采样, 检查 helper 是否重新以默认值推导, 把信息又丢掉.
+- **全局 latch 的成功含义是什么?** `_scanned/_applied` 是尝试过, 还是成功建立了当前配置所需状态? 它若活一整个进程, 第二局/配置变化/晚加载依赖时应发生什么?
+- **作用域是实例还是方法声明?** 两个角色可以共享同一基类 getter, patch 一个 MethodInfo 可能影响两者. 用一个应改变和一个不应改变的兄弟实例确认边界.
+- **async 要按真实暂停点分析**. 先标记第一个未完成 await, 再判断 ThreadStatic/finalizer 的生命周期. 不凭关键词报警, 也不把顶层当前恰好同步的事实扩成嵌套/未来异步一定安全.
+
+最短复验: 空 batch 两次选牌 -> 候选耗尽 -> 内外 batch 所有权恢复 -> 外来共享池与角色池排序 -> 同进程第二局改映射 -> 共享 getter 的非目标角色不变. 各步保持原 RNG/合法候选约束, 不靠无限重抽实现去重.
