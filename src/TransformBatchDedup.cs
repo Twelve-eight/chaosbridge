@@ -65,19 +65,28 @@ internal static class TransformBatchDedup
         Bootstrap.Log.Info("TransformBatchDedup: transform batches are now without replacement.");
     }
 
+    private static int _batchDepth;
+
     private static void BatchBegin()
     {
-        // Nested batches cannot occur: Transform awaits internal pile ops, but every
-        // caller constructs the full batch up front. A non-null set here would mean
-        // reentrancy - keep the outermost set (still correct: same thread, same batch family).
+        // Depth-counted instead of the old "keep the outermost set" assumption
+        // (second-round review, 2026-09-13): a nested BatchEnd used to null the
+        // OUTER batch's exclusion set unconditionally. Counting depth keeps the
+        // outermost set alive until the OUTERMOST end.
+        _batchDepth++;
         ActiveBatchExclusions ??= new HashSet<string>();
     }
 
     private static void BatchEnd(Exception? __exception)
     {
-        // Pop only when this call is the outermost owner; the check is trivially true
-        // today (no nesting) and stays safe if nesting appears later.
-        ActiveBatchExclusions = null;
+        if (_batchDepth > 0)
+        {
+            _batchDepth--;
+        }
+        if (_batchDepth == 0)
+        {
+            ActiveBatchExclusions = null;
+        }
         if (__exception != null)
         {
             Bootstrap.Log.Error("TransformBatchDedup: transform batch threw: " + __exception.Message);
