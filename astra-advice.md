@@ -1,10 +1,8 @@
-# Astra advice - ChaosBridge
+## 第三轮复审 (2026-09-14)
 
-日期: 2026-09-12. 主会话单线. 副本构建包含 AutoAnthony interop, exit 0, 3 nullable 警告. 本轮直接运行 DLL 内的去重和排序方法, 没有真实变形/联机冒烟.
+当前隔离构建 exit 0, 3 warning/0 error. DEVLOG 记录上一轮已将 batch depth 和 provenance 改为持久字段,并修复过一次因 comparator 重入导致的栈溢出. 本轮未重新运行当前 DLL 的去重/排序 fixture,未启动游戏,所以不能把历史修复声明升级为本轮 REPRO.
 
-## 第二轮复审 (2026-09-13)
-
-当前隔离构建 exit 0, 3 warning/0 error. 当前 binary probe 证实第一张变形结果已经记录, 但仍复现两个源码问题.
+当前交付状态: CB-1/CB-2/CB-3 的源码意图已有后续修复记录,但空 batch 第一张,嵌套异常恢复,外来共享池排序和加载顺序仍应以当前二进制逐项复验. 不把构建成功或历史"真机验证"移作当前证据.
 
 ### P2 CB-2 仍开放: nested batch 会清掉 outer state
 

@@ -36,5 +36,5 @@
 [*]与 [b]Qurious Crafting - Relics(怪异炼化 - 遗物)[/b] 同装安全(其变形相关修复与遗物池互不干扰)
 [/list]"
 	"changenote"		"v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup."
-	"publishedfileid"		""
+	"publishedfileid"		"3801304105"
 }

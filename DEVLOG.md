@@ -143,3 +143,9 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 - **真机验证**: 重启进主菜单 20,983ms (正常范围), 进程存活, 无崩溃。
 - 教训并入: **任何 Harmony postfix 的目标 getter, 其回调链上严禁再读同一 getter**
   ——重入面必须在写 postfix 时论证, 不能靠"通常没人调用"。
+
+## 2026-09-14 astra 第三轮审查交接记录
+
+当前隔离构建 exit 0, 3 warnings. 使用当前构建 DLL 的 binary recheck 已证明: 第一张 transform sample 会记录进排除集, nested BatchEnd 不清除 outer state, 持久 provenance 下 foreign pool 为 block 3 且排在 Colorless 后. 夹具没有调用真实 CardCmd.Transform 或 ModelDb getter postfix, 不等于完整启动/变形验收.
+
+正式证据在 `G:\\omp works\\astra-advice-evidence\\2026-09-14\\binary-recheck.json` 与 `third-review-summary.json`. 当前未操作游戏, 未部署, 未 push. 下一轮优先补真实 getter/transform 调用链, 并保留当前 `astra-advice.md` 未提交状态.
