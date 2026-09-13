@@ -2,6 +2,22 @@
 
 日期: 2026-09-12. 主会话单线. 副本构建包含 AutoAnthony interop, exit 0, 3 nullable 警告. 本轮直接运行 DLL 内的去重和排序方法, 没有真实变形/联机冒烟.
 
+## 第二轮复审 (2026-09-13)
+
+当前隔离构建 exit 0, 3 warning/0 error. 当前 binary probe 证实第一张变形结果已经记录, 但仍复现两个源码问题.
+
+### P2 CB-2 仍开放: nested batch 会清掉 outer state
+
+`TransformBatchDedup.BatchBegin` 在已有 set 时保留同一集合, 但 `BatchEnd` 无条件把 `ActiveBatchExclusions` 设为 null. 当前 probe 的 `outerLostOnInnerEnd=true`. 单线程顶层 `CardCmd.Transform` 当前首个 await 前同步完成采样, 所以不能把此扩大成已经确认的 async 失效; 但注释声称嵌套安全不成立. 需要显式 depth/previous-state ownership, 并按真实嵌套/异常路径验收.
+
+### P2 CB-3 仍开放: comparator 丢 provenance
+
+`PoolOrder.Reorder` 在 `:114-127` 得到 character provenance, 但 `Compare` 在 `:160-164` 以 `BlockOf(..., null)` 重算. 当前 probe 仍得 `contextualBlock=3`, `actualComparatorBlock=1`, foreign pool 排在 vanilla shared pool 之前. 排序必须消费同一 provenance/key, 再复验缓存回写和 duplicate-id winner.
+
+### 其他边界
+
+第一张记录问题只在当前 DLL fixture 中证明, 未做真实 Pandora 多卡变形或双端. 当前隔离构建结果与证据见 `../astra-advice-evidence/2026-09-13/`.
+
 ## 目标边界
 
 当前 v0.2 默认 Native 模式是让 modded 角色保留自己的卡库, AA 无色池等其他能力照常工作. 这不是为每个角色新增 AA 随机生成角色. 旧文档 "AA 无任何扩展点" 已落后于当前官方 Watcher 扩展 API, 但这不构成擅自重写产品的理由.
