@@ -124,11 +124,18 @@ internal static class PoolOrder
             }
         }
 
-        // CB-3 fix (astra-advice 2026-09-12): publish the resolved provenance so
-        // the comparator consumes the SAME set instead of re-deriving with null
-        // (which mis-blocked foreign shared pools into block 1, ahead of the
-        // official colorless pool). Cleared in the finally below.
-        _activeCharacterPools = characterPools;
+        // CB-3 fix (astra-advice 2026-09-12): persist the resolved provenance so
+        // the comparator and the duplicate-id audit consume the SAME set instead
+        // of re-deriving with null (which mis-blocked foreign shared pools into
+        // block 1, ahead of the official colorless pool). Kept PERSISTENTLY:
+        // the audit path must NEVER read AllCharacterCardPools itself - that
+        // getter's postfix is Reorder, and reading it from a Compare call
+        // re-enters Reorder, which re-reads the getter... a re-entry storm that
+        // ended in a 0xc00000fd stack overflow at boot (2026-09-13, three live
+        // crashes). The provenance set only ever GROWS here (worst case it
+        // misses pools that were absent in earlier passes - Compare then falls
+        // back to the pre-CB-3 classification for those, never crashes).
+        _characterProvenance = characterPools;
 
         int customCount = pools.Count(p => BlockOf(p, characterPools) == 1);
         if (customCount == 0)
@@ -139,15 +146,7 @@ internal static class PoolOrder
             return source;
         }
 
-        List<CardPoolModel> sorted;
-        try
-        {
-            sorted = [.. pools.OrderBy(p => p, Comparer<CardPoolModel>.Create(Compare))];
-        }
-        finally
-        {
-            _activeCharacterPools = null;
-        }
+        List<CardPoolModel> sorted = [.. pools.OrderBy(p => p, Comparer<CardPoolModel>.Create(Compare))];
 
         // CRITICAL: the getters short-circuit from ModelDb's private static cache fields
         // (materialized at Preload) — the sorted sequence must be written back or every
@@ -171,30 +170,18 @@ internal static class PoolOrder
     /// Within-block ranks mirror the engine's own fixed arrays (ModelDb.AllCharacters /
     /// AllSharedCardPools order), so the engine-only case sorts to its input order.
     /// </summary>
-    // CB-3: the provenance set captured by the current Reorder pass, or null
-    // when Compare is called outside a reorder (e.g. the duplicate-id audit).
-    private static HashSet<CardPoolModel>? _activeCharacterPools;
-
-    private static HashSet<CardPoolModel>? ResolvedCharacterPools()
-    {
-        if (_activeCharacterPools != null)
-        {
-            return _activeCharacterPools;
-        }
-        try
-        {
-            return [.. ModelDb.AllCharacterCardPools];
-        }
-        catch (Exception e)
-        {
-            Bootstrap.Log.Error($"ChaosBridge: could not read AllCharacterCardPools for provenance: {e.Message}");
-            return null;
-        }
-    }
+    // CB-3: the provenance set captured by the last Reorder pass. PERSISTENT:
+    // the duplicate-id audit runs OUTSIDE Reorder and must classify pools
+    // without touching AllCharacterCardPools (whose postfix re-enters Reorder -
+    // reading it from a Compare call caused a re-entry storm and a stack
+    // overflow at boot). Null = no reorder has run yet: fall back to the
+    // pre-CB-3 classification (unknown pools = block 1), which is the behavior
+    // every shipped build had and cannot recurse.
+    private static HashSet<CardPoolModel>? _characterProvenance;
 
     internal static int Compare(CardPoolModel a, CardPoolModel b)
     {
-        var provenance = ResolvedCharacterPools();
+        var provenance = _characterProvenance;
         int blockA = BlockOf(a, provenance);
         int blockB = BlockOf(b, provenance);
         if (blockA != blockB)

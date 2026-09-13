@@ -126,3 +126,20 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 1. (astra-advice 项 9 去重冷启动) → RecordResult postfix (2088662)。
 2. GPT6-Astra 二轮 (嵌套批次内层 BatchEnd 清空外层集合) → 深度计数加固 (8e3fee3)。
 开放项: PoolOrder provenance 丢失 (二轮复审标记, 待排期)。
+
+## 2026-09-13 紧急: 启动栈溢出闪退 (真机三连崩 0xc00000fd)
+
+- **现象**: 无工作室 logo, 黑屏 ~30s, 闪退。Windows 事件日志三次 0xc00000fd
+  (栈溢出, 13:50/13:52/13:54), 日志终止于 BaseLib 后期阶段, 无托管异常。
+- **根因**: CB-3 修复引入的 `ResolvedCharacterPools()` 在 Compare 被外部调用
+  (BaseLib 后期阶段/审计) 时读取 `ModelDb.AllCharacterCardPools` —— 该 getter
+  的 postfix 就是 Reorder, 形成**重入风暴** (每次比较重入一次完整重排序),
+  主线程卡死 ~30s 后栈溢出。旧代码的同款 getter 读取被 allPoolsSequence 门控
+  且嵌套层级有界, 因此此前未暴露。
+- **修复**: ResolvedCharacterPools 删除; provenance 改为**持久字段**
+  `_characterProvenance` (由 Reorder 成功路径写入, 永不清空, 永不在 Compare
+  路径读 getter)。null 时 Compare 回退 pre-CB-3 分类 (未知池=block 1),
+  即历史行为, 数学上不可递归。
+- **真机验证**: 重启进主菜单 20,983ms (正常范围), 进程存活, 无崩溃。
+- 教训并入: **任何 Harmony postfix 的目标 getter, 其回调链上严禁再读同一 getter**
+  ——重入面必须在写 postfix 时论证, 不能靠"通常没人调用"。
