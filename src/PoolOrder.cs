@@ -124,6 +124,12 @@ internal static class PoolOrder
             }
         }
 
+        // CB-3 fix (astra-advice 2026-09-12): publish the resolved provenance so
+        // the comparator consumes the SAME set instead of re-deriving with null
+        // (which mis-blocked foreign shared pools into block 1, ahead of the
+        // official colorless pool). Cleared in the finally below.
+        _activeCharacterPools = characterPools;
+
         int customCount = pools.Count(p => BlockOf(p, characterPools) == 1);
         if (customCount == 0)
         {
@@ -133,7 +139,15 @@ internal static class PoolOrder
             return source;
         }
 
-        List<CardPoolModel> sorted = pools.OrderBy(p => p, Comparer<CardPoolModel>.Create(Compare)).ToList();
+        List<CardPoolModel> sorted;
+        try
+        {
+            sorted = [.. pools.OrderBy(p => p, Comparer<CardPoolModel>.Create(Compare))];
+        }
+        finally
+        {
+            _activeCharacterPools = null;
+        }
 
         // CRITICAL: the getters short-circuit from ModelDb's private static cache fields
         // (materialized at Preload) — the sorted sequence must be written back or every
@@ -157,10 +171,32 @@ internal static class PoolOrder
     /// Within-block ranks mirror the engine's own fixed arrays (ModelDb.AllCharacters /
     /// AllSharedCardPools order), so the engine-only case sorts to its input order.
     /// </summary>
+    // CB-3: the provenance set captured by the current Reorder pass, or null
+    // when Compare is called outside a reorder (e.g. the duplicate-id audit).
+    private static HashSet<CardPoolModel>? _activeCharacterPools;
+
+    private static HashSet<CardPoolModel>? ResolvedCharacterPools()
+    {
+        if (_activeCharacterPools != null)
+        {
+            return _activeCharacterPools;
+        }
+        try
+        {
+            return [.. ModelDb.AllCharacterCardPools];
+        }
+        catch (Exception e)
+        {
+            Bootstrap.Log.Error($"ChaosBridge: could not read AllCharacterCardPools for provenance: {e.Message}");
+            return null;
+        }
+    }
+
     internal static int Compare(CardPoolModel a, CardPoolModel b)
     {
-        int blockA = BlockOf(a, characterPools: null);
-        int blockB = BlockOf(b, characterPools: null);
+        var provenance = ResolvedCharacterPools();
+        int blockA = BlockOf(a, provenance);
+        int blockB = BlockOf(b, provenance);
         if (blockA != blockB)
         {
             return blockA.CompareTo(blockB);
