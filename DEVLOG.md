@@ -117,3 +117,12 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
   设计如此) ✓; 批次外调用 → 无操作 ✓。
 - **验证**: 隔离构建 0 错误, 已部署实机。实机验收: 单次 PandorasBox 变形
   一批不再出现两张同卡。
+
+---
+
+## 附: 会话输入与工作顺序 (2026-09-12~13, 全量见 docs/session-log-2026-09-12-13.md)
+
+与本仓库直接相关的用户输入序列:
+1. (astra-advice 项 9 去重冷启动) → RecordResult postfix (2088662)。
+2. GPT6-Astra 二轮 (嵌套批次内层 BatchEnd 清空外层集合) → 深度计数加固 (8e3fee3)。
+开放项: PoolOrder provenance 丢失 (二轮复审标记, 待排期)。
