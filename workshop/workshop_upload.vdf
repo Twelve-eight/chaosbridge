@@ -35,6 +35,6 @@
 [list]
 [*]与 [b]Qurious Crafting - Relics(怪异炼化 - 遗物)[/b] 同装安全(其变形相关修复与遗物池互不干扰)
 [/list]"
-	"changenote"		"v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup."
+	"changenote"		"v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup. Also in this build: CB-1 performance fix (2026-09-15) - the Reorder fast path allocated a capturing-lambda closure on every read (24.0 B/op measured). The closure is gone, so the steady read path measures 0.001 B/op (136 B over 200k reads). No behaviour change intended."
 	"publishedfileid"		"3801304105"
 }
