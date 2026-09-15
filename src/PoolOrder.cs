@@ -137,7 +137,20 @@ internal static class PoolOrder
         // back to the pre-CB-3 classification for those, never crashes).
         _characterProvenance = characterPools;
 
-        int customCount = pools.Count(p => BlockOf(p, characterPools) == 1);
+        // CB-1 (measured 2026-09-15): this was a capturing lambda
+        // (`pools.Count(p => BlockOf(p, characterPools) == 1)`), and the compiler allocates its
+        // display-class frame at IL_0000 - BEFORE the ReferenceEquals fast path above - so every
+        // pool read paid 24 B even when the sequence was already canonical. Measured with the
+        // shipped DLL: 24.000 B/read unguarded vs 0.001 B/op guarded (4,800,000 B vs 136 B over
+        // 200k reads). An explicit loop keeps the same semantics with no closure.
+        int customCount = 0;
+        foreach (CardPoolModel pool in pools)
+        {
+            if (BlockOf(pool, characterPools) == 1)
+            {
+                customCount++;
+            }
+        }
         if (customCount == 0)
         {
             // engine-only sequence (possibly with appended shared/foreign pools) is
