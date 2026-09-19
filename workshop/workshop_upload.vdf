@@ -1,11 +1,14 @@
 "workshopitem"
 {
 	"appid"		"2868840"
-	"contentfolder"		"G:\\omp works\\chaosbridge\\workshop\\content"
-	"previewfile"		"G:\\omp works\\chaosbridge\\workshop\\preview.png"
+	"contentfolder"		"G:\\omp works\\Sts\\chaosbridge\\workshop\\content"
+	"previewfile"		"G:\\omp works\\Sts\\chaosbridge\\workshop\\preview.png"
 	"visibility"		"0"
-	"title"		"ChaosBridge (混沌桥 - 东尼算法模组角色兼容)"
+	"title"		"ChaosBridge (混沌桥 - 东尼算法模组角色兼容) [测试中]"
 	"description"		"[h1]ChaosBridge (混沌桥)[/h1]
+
+[b]测试中[/b] -- 本模组仍在测试中, 内容与数值可能随版本调整, 欢迎反馈问题.
+[i]WORK IN PROGRESS - still being tested; content and numbers may change between versions.[/i]
 
 [b]Auto-Anthonyology(东尼算法)的模组角色兼容层[/b]:让东尼算法的混沌卡池在模组角色上正确工作,并修复跨机器的卡牌 ID 解析.
 
