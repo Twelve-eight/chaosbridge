@@ -1,4 +1,4 @@
-﻿<Project Sdk="Godot.NET.Sdk/4.5.1" InitialTargets="CheckDependencyPaths">
+<Project Sdk="Godot.NET.Sdk/4.5.1" InitialTargets="CheckDependencyPaths">
     <Import Project=".\Sts2PathDiscovery.props"/>
     <PropertyGroup>
         <TargetFramework>net9.0</TargetFramework>
@@ -23,26 +23,14 @@
         </Reference>
     </ItemGroup>
 
-    <!-- AutoAnthony interop: compile-time reference only; runtime resolves to the
-         workshop-loaded assembly of the same name. Absent on a machine -> condition
-         false -> stub build (bridge disabled, mod loads harmlessly). -->
-    <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')">
-        <Reference Include="AutoAnthony">
-            <HintPath>$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-    </ItemGroup>
-    <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')">
-        <DefineConstants>$(DefineConstants);CHAOSBRIDGE_AUTOANTHONY</DefineConstants>
-    </PropertyGroup>
-    <Target Name="ReportBridgeMode" BeforeTargets="Build">
-        <Message Condition="Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')"
-                 Text="ChaosBridge: building WITH AutoAnthony interop (strong-typed bridge)."
-                 Importance="high"/>
-        <Message Condition="!Exists('$(MSBuildThisFileDirectory).tmp/interop-refs/AutoAnthony.dll')"
-                 Text="ChaosBridge: building STUB (AutoAnthony reference dll absent) - bridge disabled at runtime."
-                 Importance="high"/>
-    </Target>
+    <!-- AutoAnthony is a SOFT (runtime-only) dependency. ChaosBridge carries NO
+         compile-time reference to it: every AutoAnthony type/enum/method is reached
+         through AutoAnthonyInterop reflection so the published DLL CLI-metadata
+         AssemblyRef table never names AutoAnthony. A user without AutoAnthony loads
+         the mod harmlessly (bridge stays inactive; only the engine-only deterministic
+         pool order applies). Do NOT reintroduce a Reference Include="AutoAnthony" or a
+         CHAOSBRIDGE_AUTOANTHONY define - either one re-adds the hard AssemblyRef and
+         reproduces the TypeLoad-on-launch defect this cutover fixed. -->
 
     <ItemGroup Condition="$(Publicize)">
         <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="All"/>

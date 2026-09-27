@@ -4,10 +4,6 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Modding;
-#if CHAOSBRIDGE_AUTOANTHONY
-using AutoAnthony;
-using ChaosCardGenerator;
-#endif
 
 namespace ChaosBridge;
 
@@ -40,6 +36,13 @@ namespace ChaosBridge;
 ///
 /// Coexistence: a getter already patched by another bridge (e.g. Spire1's built-in
 /// interop) is skipped via Harmony.GetPatchInfo — first bridge wins, logged.
+///
+/// SOFT DEPENDENCY (2026-09-23 reflection cutover): AutoAnthony is a runtime-only
+/// dependency. ChaosBridge.json declares only BaseLib, and this assembly must carry NO
+/// compile-time reference to AutoAnthony — every AA type/enum/method is reached through
+/// <see cref="AutoAnthonyInterop"/> reflection so the published DLL's AssemblyRef table
+/// never names AutoAnthony. Without AutoAnthony loaded the bridge stays silently
+/// inactive (only the engine-only deterministic pool order applies).
 /// </summary>
 [ModInitializer(nameof(Initialize))]
 public static class Bootstrap
@@ -61,8 +64,8 @@ public static class Bootstrap
 
         _harmony = new Harmony(ModId);
 
-        // Rule B is an engine-only determinism fix: it must apply (and log) even in
-        // stub builds where AutoAnthony is absent, hence outside the ifdef below.
+        // Rule B is an engine-only determinism fix: it must apply (and log) even when
+        // AutoAnthony is absent, hence before the present-probe in TryApply.
         PoolOrder.Apply(_harmony);
         TransformBatchDedup.Apply(_harmony);
 
@@ -104,12 +107,11 @@ public static class Bootstrap
             return;
         }
         bool present = AppDomain.CurrentDomain.GetAssemblies()
-            .Any(a => a.GetName().Name == "AutoAnthony");
+            .Any(a => a.GetName().Name == AutoAnthonyInterop.AssemblyName);
         if (!present)
         {
             return; // stay silent until it shows up
         }
-#if CHAOSBRIDGE_AUTOANTHONY
         int patched = FromPostfixes.Apply(_harmony);
         HookApplied = true;
         // No character scan here: ModelDb.AllCharacters constructs CharacterModel
@@ -118,20 +120,19 @@ public static class Bootstrap
         // Scanning is lazy, on the first From call (run activation, DB guaranteed
         // loaded, still before ActivateAsync enumerates pools).
         Log.Info($"ChaosBridge active ({patched} From postfixes; characters registered lazily at first run; pool identity per ChaosBridge.cfg).");
-#else
-        Log.Info("ChaosBridge built as stub (no AutoAnthony compile reference) — bridge inactive; deterministic pool order only.");
-#endif
     }
 }
 
-#if CHAOSBRIDGE_AUTOANTHONY
-/// <summary>Postfixes for AutoAnthony's internal ChaosCharacterMapping.From overloads
-/// (resolved reflectively — the class is internal).</summary>
+/// <summary>Postfixes for AutoAnthony's internal ChaosCharacterMapping.From overloads.
+/// The class, its enum return type and its overloads are ALL reached reflectively
+/// (<see cref="AutoAnthonyInterop"/>): this assembly must not name any AutoAnthony type
+/// at compile time. Harmony binds these postfixes with a weakly-typed
+/// <c>ref object __result</c> so no AutoAnthony type appears in a method signature.</summary>
 internal static class FromPostfixes
 {
     internal static int Apply(Harmony harmony)
     {
-        Type? mappingType = Type.GetType("AutoAnthony.Patches.ChaosCharacterMapping, AutoAnthony");
+        Type? mappingType = AutoAnthonyInterop.ResolveType("AutoAnthony.Patches.ChaosCharacterMapping");
         if (mappingType == null)
         {
             Bootstrap.Log.Error("ChaosBridge: ChaosCharacterMapping type not found — From not patched.");
@@ -142,11 +143,11 @@ internal static class FromPostfixes
                      .Where(m => m.Name == "From"))
         {
             ParameterInfo[] ps = from.GetParameters();
-            string? postfixName = ps.Length == 1 ? ps[0].ParameterType.Name switch
+            string? postfixName = ps.Length == 1 ? ps[0].ParameterType.FullName switch
             {
-                nameof(CharacterModel) => nameof(FromCharacter),
-                nameof(MegaCrit.Sts2.Core.Saves.SerializableRun) => nameof(FromSave),
-                nameof(MegaCrit.Sts2.Core.Runs.RunHistory) => nameof(FromHistory),
+                "MegaCrit.Sts2.Core.Models.CharacterModel" => nameof(FromCharacter),
+                "MegaCrit.Sts2.Core.Saves.SerializableRun" => nameof(FromSave),
+                "MegaCrit.Sts2.Core.Runs.RunHistory" => nameof(FromHistory),
                 _ => null,
             } : null;
             if (postfixName == null)
@@ -166,7 +167,10 @@ internal static class FromPostfixes
         return count;
     }
 
-    private static void FromCharacter(CharacterModel character, ref GeneratedCharacter? __result)
+    // AA original: internal static GeneratedCharacter? From(CharacterModel).
+    // __result is a boxed GeneratedCharacter (or null); typed weakly as object so no
+    // AutoAnthony type enters this signature.
+    private static void FromCharacter(CharacterModel character, ref object? __result)
     {
         if (__result != null || character == null)
         {
@@ -177,31 +181,72 @@ internal static class FromPostfixes
         {
             // Activation carrier is always Ironclad: Colorless would be stripped by
             // NormalizeCharacters and deactivate the run (see class doc).
-            __result = GeneratedCharacter.Ironclad;
-            Bootstrap.Log.Info($"ChaosBridge: {character.GetType().Name} -> Ironclad activation carrier (pool identity per config).");
+            object? ironclad = AutoAnthonyInterop.IroncladGenChar;
+            if (ironclad != null)
+            {
+                __result = ironclad;
+                Bootstrap.Log.Info($"ChaosBridge: {character.GetType().Name} -> Ironclad activation carrier (pool identity per config).");
+            }
         }
     }
 
-    private static void FromSave(MegaCrit.Sts2.Core.Saves.SerializableRun save, ref GeneratedCharacter[] __result)
+    // AA original: internal static GeneratedCharacter[] From(SerializableRun).
+    private static void FromSave(MegaCrit.Sts2.Core.Saves.SerializableRun save, ref object __result)
     {
         Registry.EnsureScanned(); // save loading can precede any new activation
         Merge(save.Players.Select(p => p.CharacterId?.Entry), ref __result);
     }
 
-    private static void FromHistory(MegaCrit.Sts2.Core.Runs.RunHistory history, ref GeneratedCharacter[] __result)
+    // AA original: internal static GeneratedCharacter[] From(RunHistory).
+    private static void FromHistory(MegaCrit.Sts2.Core.Runs.RunHistory history, ref object __result)
     {
         Registry.EnsureScanned(); // history rendering can precede any new activation
         Merge(history.Players.Select(p => p.Character?.Entry), ref __result);
     }
 
-    private static void Merge(IEnumerable<string?> entries, ref GeneratedCharacter[] result)
+    /// <summary>
+    /// Append the Ironclad activation carrier to the AA GeneratedCharacter[] result
+    /// (distinct, ordered by underlying enum value) when any of these entries belongs
+    /// to a registered modded character. __result is the boxed GeneratedCharacter[]
+    /// returned by AA; it is read/rebuilt purely reflectively (Array + boxed enum
+    /// values) so no AutoAnthony type appears in this assembly's metadata.
+    ///
+    /// Equivalence to the AA original (verified against the decompiled From(Serializable
+    /// Run)/From(RunHistory)): AA computes Distinct().OrderBy(character) over the enum;
+    /// OrderBy on an enum uses its underlying integral value, which matches the
+    /// Convert.ToInt64 ordering used here. Ironclad's underlying value is 0.
+    /// </summary>
+    private static void Merge(IEnumerable<string?> entries, ref object __result)
     {
         bool any = entries.Any(e => e != null && Registry.EntryToCharacter.ContainsKey(e));
         if (!any)
         {
             return;
         }
-        result = result.Append(GeneratedCharacter.Ironclad).Distinct().OrderBy(c => c).ToArray();
+        object? ironclad = AutoAnthonyInterop.IroncladGenChar;
+        Type? genCharType = AutoAnthonyInterop.GeneratedCharacterType;
+        if (ironclad == null || genCharType == null || __result is not Array existing)
+        {
+            return;
+        }
+
+        // Distinct set of boxed enum values, keyed by underlying integral value.
+        SortedDictionary<long, object> byValue = new();
+        foreach (object? item in existing)
+        {
+            if (item != null)
+            {
+                byValue[Convert.ToInt64(item)] = item;
+            }
+        }
+        byValue[Convert.ToInt64(ironclad)] = ironclad;
+
+        Array merged = Array.CreateInstance(genCharType, byValue.Count);
+        int i = 0;
+        foreach (KeyValuePair<long, object> kv in byValue)
+        {
+            merged.SetValue(kv.Value, i++);
+        }
+        __result = merged;
     }
 }
-#endif

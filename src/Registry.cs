@@ -1,4 +1,3 @@
-#if CHAOSBRIDGE_AUTOANTHONY
 using System.Collections.Concurrent;
 using System.Reflection;
 using HarmonyLib;
@@ -211,4 +210,3 @@ internal static class Registry
         }
     }
 }
-#endif
