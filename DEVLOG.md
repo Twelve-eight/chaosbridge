@@ -149,3 +149,19 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 当前隔离构建 exit 0, 3 warnings. 使用当前构建 DLL 的 binary recheck 已证明: 第一张 transform sample 会记录进排除集, nested BatchEnd 不清除 outer state, 持久 provenance 下 foreign pool 为 block 3 且排在 Colorless 后. 夹具没有调用真实 CardCmd.Transform 或 ModelDb getter postfix, 不等于完整启动/变形验收.
 
 正式证据在 `G:\\omp works\\astra-advice-evidence\\2026-09-14\\binary-recheck.json` 与 `third-review-summary.json`. 当前未操作游戏, 未部署, 未 push. 下一轮优先补真实 getter/transform 调用链, 并保留当前 `astra-advice.md` 未提交状态.
+
+## 2026-09-27 桥接改纯反射, 去除对 AutoAnthony 的编译期硬引用 (b91ea77)
+
+- 背景: 发布件的程序集引用表硬引用了 AutoAnthony, 而本 mod 声明的是软依赖 (未安装时静默失效), 导致未安装 Auto-Anthonyology 的用户在首次触发桥接代码时抛 TypeLoadException.
+- 改动: 桥接改为纯反射网关, 未安装时安全降级, 其余行为不变.
+- 提交: b91ea77 (本仓 master, 相对本地缓存 origin/master ahead 1; 未联网核实).
+- 未验证: 未重新构建, 未运行, 未做未安装 AutoAnthony 的实机反例.
+
+## 2026-09-30 0.2.2 发布打包
+
+- ChaosBridge.json 0.2.1 -> 0.2.2; workshop_upload.vdf 的 changenote 已前置 v0.2.2 说明.
+- Release 重建: ChaosBridge.dll 31232 B, SHA256 前 16 位 7397CBAAA7F7A443; 暂存 workshop/content/ChaosBridge/ChaosBridge.dll 与构建产物哈希一致 (staged == build).
+- 发布门禁: refresh OK, GuardsOnly 全部通过 (held-back 层 / VDF 引号反斜杠 / 字节上限 / 描述漂移 / Markdown 星号).
+- 未推送: 需要新的 Steam 2FA 码; 本轮只备好载荷, 未上传工坊.
+- 未验证: 未做未安装 AutoAnthony 场景的实机反例, 未做多人联机验证.
+- 本段为 2026-09-30 事后补记 (原始工作由 2026-09-30 凌晨会话完成).
