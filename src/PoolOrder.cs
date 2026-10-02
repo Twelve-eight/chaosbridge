@@ -6,20 +6,20 @@ using MegaCrit.Sts2.Core.Models.CardPools;
 namespace ChaosBridge;
 
 /// <summary>
-/// Rule B (DEVELOP.md §4.3): deterministic ModelDb pool ordering.
+/// Rule B (DEVELOP.md Sec.4.3): deterministic ModelDb pool ordering.
 ///
 /// CardModel.Pool resolves a card's owning pool first-wins over ModelDb.AllCardPools,
 /// which the engine builds as AllCharacterCardPools.Concat(AllSharedCardPools). Custom
 /// (modded) character pools therefore race in mod load order: two machines with the
-/// same mod list can resolve a duplicate card id to DIFFERENT pools — transform
+/// same mod list can resolve a duplicate card id to DIFFERENT pools - transform
 /// candidates and card frames diverge, MP saves split. This patch stabilizes the
 /// sequence into blocks:
 ///   0 = the five engine character pools (original relative order),
 ///   1 = every other pool from the character-pool sequence, keyed by ModelId.Entry
-///       (ordinal — the only cross-machine-stable handle),
+///       (ordinal - the only cross-machine-stable handle),
 ///   2 = the seven engine shared pools (original relative order),
 ///   3 = anything else (original relative order, after block 2).
-/// The sorted sequence is written back into ModelDb's private static cache fields —
+/// The sorted sequence is written back into ModelDb's private static cache fields -
 /// the getters short-circuit from them once Preload() has materialized, so a pure
 /// return-value fix would only apply to the very first read.
 ///
@@ -29,50 +29,220 @@ namespace ChaosBridge;
 /// </summary>
 internal static class PoolOrder
 {
-    private static bool _applied;
+    private static readonly object MountGate = new();
+    private static ChaosBridgePatchStatus _status = ChaosBridgePatchStatus.NotAttempted;
+    private static string _statusDetail = "not attempted";
     private static bool _orderLogEmitted;
     private static readonly HashSet<string> FieldWriteWarned = [];
+    private static readonly object ProvenanceGate = new();
+    private static bool _provenanceShrinkWarned;
 
     // Last sequence instance each postfix already verified/sorted. Both getters cache
-    // their return value, so the same instance comes back on every call — the identity
+    // their return value, so the same instance comes back on every call - the identity
     // check keeps the steady state O(1) (no re-sort, no re-allocation per read).
     private static IEnumerable<CardPoolModel>? _verifiedAllCardPools;
     private static IEnumerable<CardPoolModel>? _verifiedCharacterCardPools;
 
+    // Exact (target, postfix) pairs of the last mount attempt. Retained across a
+    // failed rollback so the next Apply can clean up even if target re-resolution
+    // drifts; cleared after a verified cleanup or a verified mount.
+    private static (string Name, MethodBase Target, MethodInfo Patch)[]? _mountedPlan;
+
+    /// <summary>Last mount outcome (D06 contract). Applied is the only terminal
+    /// state: it is committed only after both target getters are positively verified
+    /// through Harmony.GetPatchInfo (owner id AND exact postfix method). Partial and
+    /// Failed never latch and are retried by the next Apply call.</summary>
+    internal static ChaosBridgePatchStatus Status => _status;
+
+    /// <summary>Human-readable reason for <see cref="Status"/> (targets, errors).</summary>
+    internal static string StatusDetail => _statusDetail;
+
     internal static void Apply(Harmony harmony)
     {
-        if (_applied)
+        if (harmony == null)
         {
-            return; // idempotence latch: patches must never be mounted twice
-        }
-        _applied = true;
-
-        if (!ChaosBridgeConfig.DeterministicPoolOrder)
-        {
-            Bootstrap.Log.Info("ChaosBridge: deterministic pool order disabled by config — duplicate-id scan order follows mod load order.");
             return;
         }
 
-        PatchPostfix(harmony, nameof(ModelDb.AllCardPools), nameof(AllCardPoolsPostfix));
-        PatchPostfix(harmony, nameof(ModelDb.AllCharacterCardPools), nameof(AllCharacterCardPoolsPostfix));
-    }
-
-    private static void PatchPostfix(Harmony harmony, string propertyName, string postfixName)
-    {
-        try
+        lock (MountGate)
         {
-            MethodInfo? getter = AccessTools.PropertyGetter(typeof(ModelDb), propertyName);
-            if (getter == null)
+            if (_status == ChaosBridgePatchStatus.Applied)
             {
-                Bootstrap.Log.Error($"ChaosBridge: ModelDb.{propertyName} getter not found — deterministic order inactive for it.");
+                return; // idempotence latch: patches must never be mounted twice
+            }
+            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+            {
+                Bootstrap.Log.Info("ChaosBridge: deterministic pool order disabled by config - duplicate-id scan order follows mod load order.");
                 return;
             }
-            harmony.Patch(getter, postfix: new HarmonyMethod(typeof(PoolOrder), postfixName));
+
+            // Retry after Partial/Failed: drop exactly our own postfixes first so a
+            // retry can never stack duplicate entries. Foreign patches and other
+            // ChaosBridge features on the same target are not touched. If cleanup
+            // cannot be completed, do NOT mount again (stay Partial, retry later).
+            if (_status is ChaosBridgePatchStatus.Partial or ChaosBridgePatchStatus.Failed)
+            {
+                if (_mountedPlan != null && !UnpatchOwned(harmony, _mountedPlan))
+                {
+                    SetStatus(ChaosBridgePatchStatus.Partial, "leftover pool-order patches could not be removed - not mounting; will retry");
+                    Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                    return;
+                }
+                _mountedPlan = null;
+            }
+
+            MethodInfo? allCardPools;
+            MethodInfo? allCharacterCardPools;
+            MethodInfo? allCardPoolsPostfix;
+            MethodInfo? allCharacterCardPoolsPostfix;
+            try
+            {
+                allCardPools = AccessTools.PropertyGetter(typeof(ModelDb), nameof(ModelDb.AllCardPools));
+                allCharacterCardPools = AccessTools.PropertyGetter(typeof(ModelDb), nameof(ModelDb.AllCharacterCardPools));
+                allCardPoolsPostfix = AccessTools.Method(typeof(PoolOrder), nameof(AllCardPoolsPostfix));
+                allCharacterCardPoolsPostfix = AccessTools.Method(typeof(PoolOrder), nameof(AllCharacterCardPoolsPostfix));
+            }
+            catch (Exception e)
+            {
+                SetStatus(ChaosBridgePatchStatus.Failed, $"target resolution threw ({e.Message}) - deterministic order inactive; will retry");
+                Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                return;
+            }
+
+            // Resolve every target before mounting anything: a partial feature is worse
+            // than no feature, and fail-closed keeps vanilla pool order intact.
+            List<string> missing = [];
+            if (allCardPools == null) missing.Add("ModelDb.AllCardPools getter");
+            if (allCharacterCardPools == null) missing.Add("ModelDb.AllCharacterCardPools getter");
+            if (allCardPoolsPostfix == null) missing.Add("AllCardPoolsPostfix method");
+            if (allCharacterCardPoolsPostfix == null) missing.Add("AllCharacterCardPoolsPostfix method");
+            if (missing.Count > 0)
+            {
+                SetStatus(ChaosBridgePatchStatus.Failed,
+                    $"target method missing [{string.Join(", ", missing)}] - deterministic order inactive; will retry");
+                Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                return;
+            }
+
+            (string Name, MethodBase Target, MethodInfo Patch)[] plan =
+            [
+                (nameof(ModelDb.AllCardPools), allCardPools!, allCardPoolsPostfix!),
+                (nameof(ModelDb.AllCharacterCardPools), allCharacterCardPools!, allCharacterCardPoolsPostfix!),
+            ];
+            _mountedPlan = plan;
+
+            try
+            {
+                foreach (var entry in plan)
+                {
+                    if (IsMounted(entry.Target, harmony.Id, entry.Patch))
+                    {
+                        continue; // already mounted by an earlier attempt
+                    }
+                    harmony.Patch(entry.Target, postfix: new HarmonyMethod(entry.Patch));
+                }
+            }
+            catch (Exception e)
+            {
+                bool clean = UnpatchOwned(harmony, plan);
+                _mountedPlan = clean ? null : plan;
+                SetStatus(clean ? ChaosBridgePatchStatus.Failed : ChaosBridgePatchStatus.Partial,
+                    clean
+                        ? $"mount failed and leftovers removed ({e.Message}) - deterministic order inactive; will retry"
+                        : $"mount failed and cleanup failed ({e.Message}) - leftover patches may remain; will retry");
+                Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                return;
+            }
+
+            List<string> unverified = [];
+            foreach (var entry in plan)
+            {
+                bool mounted;
+                try
+                {
+                    mounted = IsMounted(entry.Target, harmony.Id, entry.Patch);
+                }
+                catch (Exception e)
+                {
+                    mounted = false;
+                    Bootstrap.Log.Error($"ChaosBridge: pool-order verification on {entry.Name} threw: {e.Message}");
+                }
+                if (!mounted)
+                {
+                    unverified.Add(entry.Name);
+                }
+            }
+            if (unverified.Count > 0)
+            {
+                bool clean = UnpatchOwned(harmony, plan);
+                _mountedPlan = clean ? null : plan;
+                SetStatus(clean ? ChaosBridgePatchStatus.Failed : ChaosBridgePatchStatus.Partial,
+                    clean
+                        ? $"verification failed for [{string.Join(", ", unverified)}] - leftovers removed; will retry"
+                        : $"verification failed for [{string.Join(", ", unverified)}] - cleanup failed; will retry");
+                Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                return;
+            }
+
+            _mountedPlan = null; // verified mount: Applied is terminal, no rollback plan needed
+            SetStatus(ChaosBridgePatchStatus.Applied, $"all {plan.Length} pool-order postfixes verified");
+            Bootstrap.Log.Info("ChaosBridge: deterministic pool order patches mounted and verified (2 postfixes).");
         }
-        catch (Exception e)
+    }
+
+    /// <summary>Strict positive verification: the exact postfix method must be present
+    /// in the target's patch table under this Harmony instance's owner id. Any other
+    /// owner or patch method is not accepted as our mount.</summary>
+    private static bool IsMounted(MethodBase target, string ownerId, MethodInfo patch)
+    {
+        Patches? info = Harmony.GetPatchInfo(target);
+        return info != null && info.Postfixes.Any(p => p.owner == ownerId && p.PatchMethod == patch);
+    }
+
+    /// <summary>Remove exactly this feature's postfixes (matched by patch method) from
+    /// the plan's targets and verify they are gone. Foreign patches and other
+    /// ChaosBridge features on the same target are never touched. Returns true when no
+    /// owned entry remains.</summary>
+    private static bool UnpatchOwned(Harmony harmony, (string Name, MethodBase Target, MethodInfo Patch)[] plan)
+    {
+        bool clean = true;
+        foreach (var entry in plan)
         {
-            Bootstrap.Log.Error($"ChaosBridge: patching ModelDb.{propertyName} failed: {e.Message}");
+            try
+            {
+                if (IsMounted(entry.Target, harmony.Id, entry.Patch))
+                {
+                    harmony.Unpatch(entry.Target, entry.Patch);
+                }
+            }
+            catch (Exception e)
+            {
+                clean = false;
+                Bootstrap.Log.Error($"ChaosBridge: pool-order cleanup on {entry.Name} failed: {e.Message}");
+            }
         }
+        foreach (var entry in plan)
+        {
+            try
+            {
+                if (IsMounted(entry.Target, harmony.Id, entry.Patch))
+                {
+                    clean = false;
+                }
+            }
+            catch (Exception e)
+            {
+                clean = false;
+                Bootstrap.Log.Error($"ChaosBridge: pool-order cleanup verification on {entry.Name} failed: {e.Message}");
+            }
+        }
+        return clean;
+    }
+
+    private static void SetStatus(ChaosBridgePatchStatus status, string detail)
+    {
+        _status = status;
+        _statusDetail = detail;
     }
 
     // Postfix signatures match the getters' IEnumerable<CardPoolModel> return type exactly.
@@ -107,35 +277,33 @@ internal static class PoolOrder
 
         // Provenance for unclassified pools: in the combined AllCardPools sequence a pool
         // that is neither an engine character pool nor an engine shared pool only counts
-        // as a custom character pool (block 1) if it actually came from the
-        // character-pool sequence; anything else (e.g. a mod appending to
-        // AllSharedCardPools) must sort after block 2. The character-pool getter is
-        // already sorted + cached by its own postfix at this point.
-        HashSet<CardPoolModel>? characterPools = null;
+        // as a custom character pool (block 1) if it came from the character-pool sequence.
+        // The character-pool getter is already sorted and cached by its own postfix.
+        HashSet<CardPoolModel>? observedCharacterPools;
         if (allPoolsSequence)
         {
             try
             {
-                characterPools = [.. ModelDb.AllCharacterCardPools];
+                observedCharacterPools = [.. ModelDb.AllCharacterCardPools];
             }
             catch (Exception e)
             {
+                observedCharacterPools = null;
                 Bootstrap.Log.Error($"ChaosBridge: pool order pass could not read AllCharacterCardPools for provenance: {e.Message}");
             }
         }
+        else
+        {
+            // Every non-engine pool returned by AllCharacterCardPools is character
+            // provenance. Capture it even when AllCardPools has not been read yet.
+            observedCharacterPools = [.. pools];
+        }
 
-        // CB-3 fix (astra-advice 2026-09-12): persist the resolved provenance so
-        // the comparator and the duplicate-id audit consume the SAME set instead
-        // of re-deriving with null (which mis-blocked foreign shared pools into
-        // block 1, ahead of the official colorless pool). Kept PERSISTENTLY:
-        // the audit path must NEVER read AllCharacterCardPools itself - that
-        // getter's postfix is Reorder, and reading it from a Compare call
-        // re-enters Reorder, which re-reads the getter... a re-entry storm that
-        // ended in a 0xc00000fd stack overflow at boot (2026-09-13, three live
-        // crashes). The provenance set only ever GROWS here (worst case it
-        // misses pools that were absent in earlier passes - Compare then falls
-        // back to the pre-CB-3 classification for those, never crashes).
-        _characterProvenance = characterPools;
+        // Provenance is an append-only identity set. A transiently incomplete or
+        // failed getter read must not demote a previously known character pool to
+        // block 3 or erase the shared-card audit's owner decision. Compare reads the
+        // last published immutable snapshot and never calls a getter recursively.
+        HashSet<CardPoolModel>? characterPools = MergeProvenance(observedCharacterPools);
 
         // CB-1 (measured 2026-09-15): this was a capturing lambda
         // (`pools.Count(p => BlockOf(p, characterPools) == 1)`), and the compiler allocates its
@@ -154,7 +322,7 @@ internal static class PoolOrder
         if (customCount == 0)
         {
             // engine-only sequence (possibly with appended shared/foreign pools) is
-            // already canonical — leave the engine's own cached sequence untouched
+            // already canonical - leave the engine's own cached sequence untouched
             verified = source;
             return source;
         }
@@ -162,7 +330,7 @@ internal static class PoolOrder
         List<CardPoolModel> sorted = [.. pools.OrderBy(p => p, Comparer<CardPoolModel>.Create(Compare))];
 
         // CRITICAL: the getters short-circuit from ModelDb's private static cache fields
-        // (materialized at Preload) — the sorted sequence must be written back or every
+        // (materialized at Preload) - the sorted sequence must be written back or every
         // subsequent read returns the unsorted cache. Writing an already-sorted sequence
         // again is a no-op (idempotent).
         TryWriteCache(cacheField, sorted);
@@ -178,7 +346,7 @@ internal static class PoolOrder
 
     /// <summary>
     /// Total order over pools, equivalent to the stable block sort. Single source of
-    /// truth for both the reorder and the rule-C audit's "ID-scan owner" verdict —
+    /// truth for both the reorder and the rule-C audit's "ID-scan owner" verdict -
     /// they must never disagree about who wins a duplicate card id.
     /// Within-block ranks mirror the engine's own fixed arrays (ModelDb.AllCharacters /
     /// AllSharedCardPools order), so the engine-only case sorts to its input order.
@@ -192,9 +360,34 @@ internal static class PoolOrder
     // every shipped build had and cannot recurse.
     private static HashSet<CardPoolModel>? _characterProvenance;
 
+    private static HashSet<CardPoolModel>? MergeProvenance(HashSet<CardPoolModel>? observed)
+    {
+        if (observed == null || observed.Count == 0)
+        {
+            return System.Threading.Volatile.Read(ref _characterProvenance);
+        }
+
+        lock (ProvenanceGate)
+        {
+            HashSet<CardPoolModel>? previous = _characterProvenance;
+            if (previous != null && !previous.IsSubsetOf(observed) && !_provenanceShrinkWarned)
+            {
+                _provenanceShrinkWarned = true;
+                Bootstrap.Log.Error("ChaosBridge: character-pool provenance snapshot shrank; retaining the append-only union.");
+            }
+
+            HashSet<CardPoolModel> merged = previous == null
+                ? new HashSet<CardPoolModel>(observed)
+                : new HashSet<CardPoolModel>(previous);
+            merged.UnionWith(observed);
+            _characterProvenance = merged;
+            return merged;
+        }
+    }
+
     internal static int Compare(CardPoolModel a, CardPoolModel b)
     {
-        var provenance = _characterProvenance;
+        HashSet<CardPoolModel>? provenance = System.Threading.Volatile.Read(ref _characterProvenance);
         int blockA = BlockOf(a, provenance);
         int blockB = BlockOf(b, provenance);
         if (blockA != blockB)
@@ -213,7 +406,7 @@ internal static class PoolOrder
         {
             return Array.IndexOf(EngineSharedPoolOrder, a.GetType()).CompareTo(Array.IndexOf(EngineSharedPoolOrder, b.GetType()));
         }
-        return 0; // block 3 has no cross-machine-stable handle — keep sequence order
+        return 0; // block 3 has no cross-machine-stable handle - keep sequence order
     }
 
     // Engine fixed orders, from the decompiled ModelDb (AllCharacters / AllSharedCardPools
@@ -245,7 +438,7 @@ internal static class PoolOrder
         {
             return 1; // custom/modded character pool
         }
-        return 3; // foreign provenance in the combined sequence — after the shared pools
+        return 3; // foreign provenance in the combined sequence - after the shared pools
     }
 
     private static void TryWriteCache(string fieldName, List<CardPoolModel> sorted)
@@ -255,7 +448,7 @@ internal static class PoolOrder
             Traverse field = Traverse.Create(typeof(ModelDb)).Field(fieldName);
             if (!field.FieldExists())
             {
-                WarnFieldWriteOnce(fieldName, "private cache field not found (engine update?) — sorting applies to the current call only");
+                WarnFieldWriteOnce(fieldName, "private cache field not found (engine update?) - sorting applies to the current call only");
                 return;
             }
             field.SetValue(sorted);

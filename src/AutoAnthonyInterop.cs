@@ -5,96 +5,227 @@ using MegaCrit.Sts2.Core.Models;
 namespace ChaosBridge;
 
 /// <summary>
-/// Reflection gateway to the AutoAnthony assembly. ChaosBridge is a SOFT dependency
-/// (ChaosBridge.json declares only BaseLib): the published DLL's CLI metadata
-/// AssemblyRef table must NEVER name AutoAnthony, or a user without AutoAnthony hits a
-/// TypeLoadException the moment the JIT touches a method that hard-references an AA
-/// type. Every AutoAnthony type/enum/property is therefore resolved through this
-/// gateway at runtime instead of a compile-time typed reference.
-///
-/// All members are null-safe when AutoAnthony is absent: callers only reach the AA
-/// paths after Bootstrap's present-probe (AppDomain scan) has fired, but the gateway
-/// still degrades to null / false / pass-through rather than throwing if a symbol
-/// cannot be resolved (AA version drift).
+/// Reflection gateway to the AutoAnthony assembly. ChaosBridge is a SOFT dependency:
+/// the published DLL must not carry an AutoAnthony AssemblyRef. All AutoAnthony types,
+/// enums, properties and methods are therefore resolved here at runtime.
 /// </summary>
 internal static class AutoAnthonyInterop
 {
     internal const string AssemblyName = "AutoAnthony";
 
-    private static readonly ConcurrentDictionary<string, Type?> TypeCache = new(StringComparer.Ordinal);
+    // Only successful resolutions are stored: ConcurrentDictionary never accepts a
+    // null value, and an unresolved name must stay retryable for the callers'
+    // fail-closed null branches.
+    private static readonly ConcurrentDictionary<string, Type> TypeCache = new(StringComparer.Ordinal);
 
     private static Type? _generatedCharacterType;
     private static object? _ironcladBoxed;
+    private static bool _ironcladErrorLogged;
     private static PropertyInfo? _isRunActiveProp;
     private static bool _isRunActiveResolved;
+    private static bool _runActiveErrorLogged;
     private static MethodInfo? _cardPoolOpenGeneric;
     private static bool _cardPoolResolved;
+    private static bool _cardPoolLookupErrorLogged;
 
-    /// <summary>Resolve a type from the loaded AutoAnthony assembly. Returns null when
-    /// AutoAnthony is not loaded or the type name drifted.</summary>
+    /// <summary>True only while the optional AutoAnthony assembly is loaded; false on any reflection failure.</summary>
+    internal static bool IsLoaded
+    {
+        get
+        {
+            try
+            {
+                return AppDomain.CurrentDomain.GetAssemblies()
+                    .Any(a => string.Equals(a.GetName().Name, AssemblyName, StringComparison.Ordinal));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Clear only the cached optional-assembly members after AutoAnthony is loaded.
+    /// This closes the late-load window without changing the soft dependency contract.
+    /// </summary>
+    internal static void InvalidateCaches()
+    {
+        TypeCache.Clear();
+        _generatedCharacterType = null;
+        _ironcladBoxed = null;
+        _ironcladErrorLogged = false;
+        _isRunActiveProp = null;
+        _isRunActiveResolved = false;
+        _runActiveErrorLogged = false;
+        _cardPoolLookupErrorLogged = false;
+    }
+
+    /// <summary>
+    /// Resolve a type from the loaded AutoAnthony assembly. Null is fail closed.
+    /// Failures (missing assembly, type drift, reflection exception) are not cached,
+    /// so the callers' null branches stay retryable.
+    /// </summary>
     internal static Type? ResolveType(string fullName)
     {
-        return TypeCache.GetOrAdd(fullName, static name =>
+        if (string.IsNullOrEmpty(fullName))
         {
-            Type? t = Type.GetType(name + ", " + AssemblyName);
+            return null;
+        }
+        if (TypeCache.TryGetValue(fullName, out Type? cached))
+        {
+            return cached;
+        }
+
+        Type? resolved = ResolveTypeUncached(fullName);
+        if (resolved != null)
+        {
+            // Only a non-null Type is ever written; a null value must never enter
+            // ConcurrentDictionary (it would throw and defeat fail-closed handling).
+            TypeCache.TryAdd(fullName, resolved);
+        }
+        return resolved;
+    }
+
+    private static Type? ResolveTypeUncached(string fullName)
+    {
+        try
+        {
+            Type? t = Type.GetType(fullName + ", " + AssemblyName, throwOnError: false);
             if (t != null)
             {
                 return t;
             }
             Assembly? asm = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(a => a.GetName().Name == AssemblyName);
-            return asm?.GetType(name);
-        });
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, AssemblyName, StringComparison.Ordinal));
+            return asm?.GetType(fullName, throwOnError: false);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
-    /// <summary>ChaosCardGenerator.GeneratedCharacter enum type (or null when absent).</summary>
+    /// <summary>ChaosCardGenerator.GeneratedCharacter enum type, or null when absent.</summary>
     internal static Type? GeneratedCharacterType =>
         _generatedCharacterType ??= ResolveType("ChaosCardGenerator.GeneratedCharacter");
 
-    /// <summary>Boxed GeneratedCharacter.Ironclad (underlying value 0), the universal
-    /// activation carrier. Null when AutoAnthony is absent.</summary>
+    /// <summary>Boxed GeneratedCharacter.Ironclad, or null when absent.</summary>
     internal static object? IroncladGenChar
     {
         get
         {
-            Type? t = GeneratedCharacterType;
-            if (t == null)
+            if (_ironcladBoxed != null)
             {
+                return _ironcladBoxed;
+            }
+            try
+            {
+                Type? t = GeneratedCharacterType;
+                if (t == null || !t.IsEnum)
+                {
+                    return null;
+                }
+                return _ironcladBoxed = Enum.ToObject(t, 0);
+            }
+            catch (Exception e)
+            {
+                if (!_ironcladErrorLogged)
+                {
+                    _ironcladErrorLogged = true;
+                    Bootstrap.Log.Error($"ChaosBridge: AutoAnthony GeneratedCharacter.Ironclad reflection failed; optional character bridge is inactive: {e.Message}");
+                }
                 return null;
             }
-            return _ironcladBoxed ??= Enum.ToObject(t, 0);
         }
     }
 
-    /// <summary>AutoAnthony.ChaosRunDefinitions.IsRunActive. False when absent — a
-    /// non-Native pool getter then passes through to the character's own pool.</summary>
-    internal static bool IsRunActive
+    /// <summary>
+    /// Raw AutoAnthony run state. This is the only property used by the transform gate;
+    /// it is not suppressed by the character-bridge setting. False is returned when the
+    /// optional assembly, property, or reflection call is unavailable.
+    /// </summary>
+    internal static bool RawIsRunActive
     {
         get
         {
-            if (!_isRunActiveResolved)
+            bool active = false;
+            try
             {
-                _isRunActiveResolved = true;
-                _isRunActiveProp = ResolveType("AutoAnthony.ChaosRunDefinitions")?
-                    .GetProperty("IsRunActive", BindingFlags.Public | BindingFlags.Static);
+                if (!IsLoaded)
+                {
+                    ChaosBridgeConfig.ObserveRunState(false);
+                    return false;
+                }
+                if (!_isRunActiveResolved)
+                {
+                    // Latch only after a successful lookup: a missing/renamed property
+                    // or a transient reflection failure stays retryable while the
+                    // optional gate remains inactive (fail closed).
+                    PropertyInfo? resolved = ResolveType("AutoAnthony.ChaosRunDefinitions")?
+                        .GetProperty("IsRunActive", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (resolved != null)
+                    {
+                        _isRunActiveProp = resolved;
+                        _isRunActiveResolved = true;
+                    }
+                }
+                object? value = _isRunActiveProp?.GetValue(null);
+                active = value is bool b && b;
+                if (_isRunActiveProp == null && !_runActiveErrorLogged)
+                {
+                    _runActiveErrorLogged = true;
+                    Bootstrap.Log.Error("ChaosBridge: AutoAnthony ChaosRunDefinitions.IsRunActive was not found; optional run gate is inactive.");
+                }
             }
-            object? value = _isRunActiveProp?.GetValue(null);
-            return value is bool b && b;
+            catch (Exception e)
+            {
+                if (!_runActiveErrorLogged)
+                {
+                    _runActiveErrorLogged = true;
+                    Bootstrap.Log.Error($"ChaosBridge: AutoAnthony IsRunActive reflection failed; optional run gate is inactive: {e.Message}");
+                }
+            }
+            ChaosBridgeConfig.ObserveRunState(active);
+            return active;
         }
     }
 
-    /// <summary>Reflective ModelDb.CardPool&lt;T&gt;() for an AutoAnthony pool type
-    /// (ChaosIroncladCardPool etc). Null when the pool type/method cannot be resolved.</summary>
+    /// <summary>
+    /// Effective gate for the D02 pool redirect prefixes. A pool redirect is allowed
+    /// only while AutoAnthony is active and the latched character group is enabled.
+    /// </summary>
+    internal static bool IsRunActive =>
+        RawIsRunActive && ChaosBridgeConfig.IsCharacterBridgeEnabledForCurrentRun;
+
+    /// <summary>Reflective ModelDb.CardPool&lt;T&gt; for an AutoAnthony pool type.</summary>
     internal static CardPoolModel? CardPool(Type poolType)
     {
         if (!_cardPoolResolved)
         {
-            _cardPoolResolved = true;
-            _cardPoolOpenGeneric = typeof(ModelDb)
-                .GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .FirstOrDefault(m => m.Name == nameof(ModelDb.CardPool)
-                    && m.IsGenericMethodDefinition
-                    && m.GetParameters().Length == 0);
+            try
+            {
+                _cardPoolOpenGeneric = typeof(ModelDb)
+                    .GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .FirstOrDefault(m => m.Name == nameof(ModelDb.CardPool)
+                        && m.IsGenericMethodDefinition
+                        && m.GetParameters().Length == 0);
+                // The reflection enumeration succeeded; a missing method is stable
+                // for this process, while an exception below stays retryable.
+                _cardPoolResolved = true;
+                if (_cardPoolOpenGeneric == null)
+                {
+                    Bootstrap.Log.Error("ChaosBridge: ModelDb.CardPool<T> generic method was not found; optional pool redirect is inactive.");
+                }
+            }
+            catch (Exception e)
+            {
+                if (!_cardPoolLookupErrorLogged)
+                {
+                    _cardPoolLookupErrorLogged = true;
+                    Bootstrap.Log.Error($"ChaosBridge: ModelDb.CardPool<T> lookup failed; optional pool redirect is inactive: {e.Message}");
+                }
+            }
         }
         if (_cardPoolOpenGeneric == null)
         {
@@ -111,8 +242,7 @@ internal static class AutoAnthonyInterop
         }
     }
 
-    /// <summary>Resolve the AutoAnthony shared pool type for a redirect PoolMode
-    /// (never called for Native/Off/Colorless — Colorless uses the engine pool).</summary>
+    /// <summary>Resolve the AutoAnthony shared pool type for a redirect PoolMode.</summary>
     internal static Type? ChaosPoolType(PoolMode mode) => mode switch
     {
         PoolMode.Ironclad => ResolveType("AutoAnthony.ChaosIroncladCardPool"),
