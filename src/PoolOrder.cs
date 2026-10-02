@@ -26,6 +26,13 @@ namespace ChaosBridge;
 /// No AutoAnthony dependency and not gated on chaos runs: a universal determinism fix,
 /// active in stub builds too. With zero custom pools the engine sequence is already
 /// canonical and passes through untouched (vanilla-identical, engine cache untouched).
+///
+/// Reversibility (D09): Apply/Disable are a matched pair. Disable removes exactly the
+/// (target, postfix method) pairs this feature mounted and restores the ModelDb cache
+/// instances captured immediately before each overwrite. Restoration only proceeds
+/// when the live field still holds exactly the instance this mod wrote; any foreign
+/// value, missing field, or failed read-back is reported and left untouched (fail
+/// closed). Re-enabling re-runs Apply, which first removes any leftover owned postfix.
 /// </summary>
 internal static class PoolOrder
 {
@@ -45,8 +52,18 @@ internal static class PoolOrder
 
     // Exact (target, postfix) pairs of the last mount attempt. Retained across a
     // failed rollback so the next Apply can clean up even if target re-resolution
-    // drifts; cleared after a verified cleanup or a verified mount.
+    // drifts, and retained after a verified mount so Disable can remove exactly the
+    // pairs this feature mounted; cleared only after a verified cleanup.
     private static (string Name, MethodBase Target, MethodInfo Patch)[]? _mountedPlan;
+
+    // Cache-restore bookkeeping for the two ModelDb private static fields. preMod is
+    // the instance observed immediately before this mod's most recent overwrite;
+    // lastWritten is the instance this mod wrote. Disable restores preMod only while
+    // the live field still holds lastWritten (reference identity, fail closed).
+    private static IEnumerable<CardPoolModel>? _preModAllCardPools;
+    private static IEnumerable<CardPoolModel>? _lastWrittenAllCardPools;
+    private static IEnumerable<CardPoolModel>? _preModCharacterCardPools;
+    private static IEnumerable<CardPoolModel>? _lastWrittenCharacterCardPools;
 
     /// <summary>Last mount outcome (D06 contract). Applied is the only terminal
     /// state: it is committed only after both target getters are positively verified
@@ -66,14 +83,24 @@ internal static class PoolOrder
 
         lock (MountGate)
         {
+            // Config gate BEFORE the Applied latch (D09 gap 1): a disabled feature
+            // must never report itself as mounted, and must never (re)mount. Fail
+            // closed: if any earlier mount survived (for example a config edit that
+            // bypassed OnConfigChanged), remove it now. Disable is reentrant on
+            // MountGate and idempotent.
+            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+            {
+                // Always delegate to Disable, including Failed states with no plan:
+                // a concurrent getter may have written cache bookkeeping before a
+                // mount verification failed and cleared _mountedPlan. Disable's
+                // neverMounted fast path is idempotent and otherwise performs the
+                // exact unpatch/cache cleanup required by the close contract.
+                Disable(harmony);
+                return;
+            }
             if (_status == ChaosBridgePatchStatus.Applied)
             {
                 return; // idempotence latch: patches must never be mounted twice
-            }
-            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
-            {
-                Bootstrap.Log.Info("ChaosBridge: deterministic pool order disabled by config - duplicate-id scan order follows mod load order.");
-                return;
             }
 
             // Retry after Partial/Failed: drop exactly our own postfixes first so a
@@ -184,9 +211,96 @@ internal static class PoolOrder
                 return;
             }
 
-            _mountedPlan = null; // verified mount: Applied is terminal, no rollback plan needed
+            // The plan is deliberately retained after a verified mount: Disable() must
+            // remove exactly these (target, postfix) pairs when the config is turned off.
             SetStatus(ChaosBridgePatchStatus.Applied, $"all {plan.Length} pool-order postfixes verified");
             Bootstrap.Log.Info("ChaosBridge: deterministic pool order patches mounted and verified (2 postfixes).");
+        }
+    }
+
+    /// <summary>
+    /// Reverse the mount exactly (D09): remove only this feature's (target, postfix
+    /// method) pairs and restore the ModelDb cache instances this mod overwrote.
+    /// Returns false and leaves status Partial when any step cannot be positively
+    /// verified - a partial close is never reported as success. Idempotent: safe to
+    /// call when nothing is mounted, and safe to call again after a failed attempt.
+    /// Foreign patches are never touched: Unpatch is keyed on this feature's private
+    /// postfix MethodInfo and the follow-up verification additionally requires the
+    /// owner id. The in-postfix config gate keeps sorting off even if unpatching
+    /// itself fails.
+    /// </summary>
+    internal static bool Disable(Harmony harmony)
+    {
+        if (harmony == null)
+        {
+            return false;
+        }
+
+        lock (MountGate)
+        {
+            (string Name, MethodBase Target, MethodInfo Patch)[]? plan = _mountedPlan;
+            bool neverMounted = plan == null
+                && _status == ChaosBridgePatchStatus.NotAttempted
+                && _lastWrittenAllCardPools == null
+                && _lastWrittenCharacterCardPools == null;
+            if (neverMounted)
+            {
+                // Quiet on repeat calls: this path runs on every config edit while the
+                // feature is off, and there is nothing to undo.
+                _verifiedAllCardPools = null;
+                _verifiedCharacterCardPools = null;
+                SetStatus(ChaosBridgePatchStatus.NotAttempted, "disabled by config (nothing mounted)");
+                return true;
+            }
+
+            bool unpatchClean;
+            if (plan != null)
+            {
+                unpatchClean = UnpatchOwned(harmony, plan);
+            }
+            else
+            {
+                // Failed/Partial retries may have dropped the plan after a verified
+                // cleanup. Re-probe the exact (getter, postfix method) pairs so the
+                // absence of an owned entry is positively verified rather than
+                // assumed; only resolution/Harmony errors stay fail closed.
+                unpatchClean = TryProbeUnpatch(harmony, out string probeDetail);
+                if (!unpatchClean)
+                {
+                    Bootstrap.Log.Error($"ChaosBridge: pool-order disable probe failed: {probeDetail}");
+                }
+            }
+
+            bool restoreAll = TryRestoreCache("_allCardPools",
+                ref _lastWrittenAllCardPools, ref _preModAllCardPools, out bool restoredAll, out string? restoreAllError);
+            bool restoreCharacter = TryRestoreCache("_allCharacterCardPools",
+                ref _lastWrittenCharacterCardPools, ref _preModCharacterCardPools, out bool restoredCharacter, out string? restoreCharacterError);
+
+            // Re-enable must start from a fresh verification cycle.
+            _verifiedAllCardPools = null;
+            _verifiedCharacterCardPools = null;
+
+            if (!unpatchClean || !restoreAll || !restoreCharacter)
+            {
+                string detail = "disable incomplete ["
+                    + (unpatchClean ? "unpatch=clean" : "unpatch=FAILED")
+                    + (restoreAll ? (restoredAll ? ", _allCardPools=restored" : ", _allCardPools=mod-value-not-live") : $", _allCardPools=FAILED({restoreAllError})")
+                    + (restoreCharacter ? (restoredCharacter ? ", _allCharacterCardPools=restored" : ", _allCharacterCardPools=mod-value-not-live") : $", _allCharacterCardPools=FAILED({restoreCharacterError})")
+                    + "]; will retry";
+                SetStatus(ChaosBridgePatchStatus.Partial, detail);
+                Bootstrap.Log.Error($"ChaosBridge: {_statusDetail}");
+                return false;
+            }
+
+            _mountedPlan = null;
+            _orderLogEmitted = false; // a later re-enable must be observable again
+            SetStatus(ChaosBridgePatchStatus.NotAttempted,
+                "disabled by config; pool-order postfixes removed; no mod-written cache remains live");
+            Bootstrap.Log.Info(
+                "ChaosBridge: deterministic pool order disabled; owned postfixes removed ("
+                + $"_allCardPools: {(restoredAll ? "pre-mod value restored" : "mod value no longer live")}, "
+                + $"_allCharacterCardPools: {(restoredCharacter ? "pre-mod value restored" : "mod value no longer live")}).");
+            return true;
         }
     }
 
@@ -200,9 +314,11 @@ internal static class PoolOrder
     }
 
     /// <summary>Remove exactly this feature's postfixes (matched by patch method) from
-    /// the plan's targets and verify they are gone. Foreign patches and other
-    /// ChaosBridge features on the same target are never touched. Returns true when no
-    /// owned entry remains.</summary>
+    /// the plan's targets and verify they are gone. Harmony's Unpatch(original, patch)
+    /// removes only entries whose PatchMethod is this exact MethodInfo (decompiled
+    /// source: PatchInfo.RemovePatch filters on PatchMethod), so foreign patches and
+    /// other ChaosBridge features on the same target are never touched. Returns true
+    /// when no owned entry remains.</summary>
     private static bool UnpatchOwned(Harmony harmony, (string Name, MethodBase Target, MethodInfo Patch)[] plan)
     {
         bool clean = true;
@@ -259,11 +375,34 @@ internal static class PoolOrder
     private static IEnumerable<CardPoolModel> Reorder(IEnumerable<CardPoolModel> source, string cacheField,
         ref IEnumerable<CardPoolModel>? verified, bool allPoolsSequence)
     {
+        // Steady state: both getters cache their return value, so the same instance
+        // comes back on every call. Identity check only - no lock, no allocation.
         if (ReferenceEquals(source, verified))
         {
             return source; // already canonical (our frozen sorted list, or a pass-through sequence)
         }
 
+        // Slow path (first read, or the engine replaced the cached instance):
+        // serialize with Apply/Disable. MountGate also closes the in-flight race -
+        // a Reorder entered just before Disable waits here, then re-checks the config
+        // gate and returns the original sequence without touching the cache.
+        lock (MountGate)
+        {
+            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+            {
+                return source;
+            }
+            if (ReferenceEquals(source, verified))
+            {
+                return source;
+            }
+            return ReorderLocked(source, cacheField, ref verified, allPoolsSequence);
+        }
+    }
+
+    private static IEnumerable<CardPoolModel> ReorderLocked(IEnumerable<CardPoolModel> source, string cacheField,
+        ref IEnumerable<CardPoolModel>? verified, bool allPoolsSequence)
+    {
         List<CardPoolModel> pools;
         try
         {
@@ -332,8 +471,16 @@ internal static class PoolOrder
         // CRITICAL: the getters short-circuit from ModelDb's private static cache fields
         // (materialized at Preload) - the sorted sequence must be written back or every
         // subsequent read returns the unsorted cache. Writing an already-sorted sequence
-        // again is a no-op (idempotent).
-        TryWriteCache(cacheField, sorted);
+        // again is a no-op (idempotent). If the field is missing or the write cannot be
+        // verified, fail closed: leave the original sequence in place and do not mark it
+        // as canonical, so every read keeps retrying (the drift is logged once per field).
+        bool written = allPoolsSequence
+            ? TryWriteCache(cacheField, sorted, ref _lastWrittenAllCardPools, ref _preModAllCardPools)
+            : TryWriteCache(cacheField, sorted, ref _lastWrittenCharacterCardPools, ref _preModCharacterCardPools);
+        if (!written)
+        {
+            return source;
+        }
 
         verified = sorted;
         if (allPoolsSequence && !_orderLogEmitted)
@@ -441,21 +588,159 @@ internal static class PoolOrder
         return 3; // foreign provenance in the combined sequence - after the shared pools
     }
 
-    private static void TryWriteCache(string fieldName, List<CardPoolModel> sorted)
+    /// <summary>
+    /// Overwrite a ModelDb private static cache field with the sorted sequence,
+    /// remembering exactly which instance was replaced (for Disable) and which
+    /// instance this mod wrote (for restore verification). Returns false - without
+    /// touching the field - when the field is missing, holds an unexpected type, or
+    /// the write throws. Fail closed: the caller keeps the original sequence.
+    /// </summary>
+    private static bool TryWriteCache(string fieldName, List<CardPoolModel> sorted,
+        ref IEnumerable<CardPoolModel>? lastWritten, ref IEnumerable<CardPoolModel>? preMod)
     {
         try
         {
             Traverse field = Traverse.Create(typeof(ModelDb)).Field(fieldName);
             if (!field.FieldExists())
             {
-                WarnFieldWriteOnce(fieldName, "private cache field not found (engine update?) - sorting applies to the current call only");
-                return;
+                WarnFieldWriteOnce(fieldName, "private cache field not found (engine update?) - leaving the original sequence untouched (fail closed)");
+                return false;
             }
+
+            object? current = field.GetValue();
+            if (!ReferenceEquals(current, lastWritten))
+            {
+                // First write of a cycle, or another writer replaced the field since
+                // our last write: snapshot the exact instance we are about to replace.
+                preMod = current as IEnumerable<CardPoolModel>;
+                if (current != null && preMod == null)
+                {
+                    WarnFieldWriteOnce(fieldName, $"live cache has unexpected type {current.GetType().FullName} - leaving it untouched (fail closed)");
+                    return false;
+                }
+            }
+
             field.SetValue(sorted);
+            // Book the write BEFORE the read-back probe: if SetValue succeeded but the
+            // probe throws, the field already holds this instance and Disable must
+            // still be able to restore it.
+            lastWritten = sorted;
+            if (!ReferenceEquals(field.GetValue(), sorted))
+            {
+                WarnFieldWriteOnce(fieldName, "write did not verify (read-back mismatch) - restore bookkeeping retained (fail closed)");
+                return false;
+            }
+            return true;
         }
         catch (Exception e)
         {
             WarnFieldWriteOnce(fieldName, e.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Plan-free cleanup used by Disable after Failed/Partial cycles. Resolves the
+    /// exact getter/postfix pairs again and removes only owned entries. A pair whose
+    /// getter or postfix method cannot be resolved cannot have been mounted (Apply
+    /// resolves both before mounting), so it counts as verified clean; a resolution
+    /// or Harmony query exception is a fail-closed error.
+    /// </summary>
+    private static bool TryProbeUnpatch(Harmony harmony, out string detail)
+    {
+        detail = "probe clean";
+        List<(string Name, MethodBase Target, MethodInfo Patch)> pairs = [];
+        try
+        {
+            MethodInfo? allCardPools = AccessTools.PropertyGetter(typeof(ModelDb), nameof(ModelDb.AllCardPools));
+            MethodInfo? characterCardPools = AccessTools.PropertyGetter(typeof(ModelDb), nameof(ModelDb.AllCharacterCardPools));
+            MethodInfo? allCardPoolsPostfix = AccessTools.Method(typeof(PoolOrder), nameof(AllCardPoolsPostfix));
+            MethodInfo? characterCardPoolsPostfix = AccessTools.Method(typeof(PoolOrder), nameof(AllCharacterCardPoolsPostfix));
+            if (allCardPools != null && allCardPoolsPostfix != null)
+            {
+                pairs.Add((nameof(ModelDb.AllCardPools), allCardPools!, allCardPoolsPostfix!));
+            }
+            if (characterCardPools != null && characterCardPoolsPostfix != null)
+            {
+                pairs.Add((nameof(ModelDb.AllCharacterCardPools), characterCardPools!, characterCardPoolsPostfix!));
+            }
+        }
+        catch (Exception e)
+        {
+            detail = $"pair resolution threw: {e.Message}";
+            return false;
+        }
+        return UnpatchOwned(harmony, pairs.ToArray());
+    }
+
+    /// <summary>
+    /// Restore a cache field to the instance this mod replaced. Only the exact
+    /// identity case is allowed to write: the live field must still hold the instance
+    /// this mod wrote. A null field is accepted as "engine will lazily rebuild" (our
+    /// instance is no longer live). Any other live instance belongs to another writer
+    /// - our value is already gone, so it is never overwritten; the event is logged
+    /// and the bookkeeping cleared without claiming a vanilla restore. Returns true
+    /// when nothing this mod wrote remains live in the field.
+    /// </summary>
+    private static bool TryRestoreCache(string fieldName,
+        ref IEnumerable<CardPoolModel>? lastWritten, ref IEnumerable<CardPoolModel>? preMod,
+        out bool restored, out string? error)
+    {
+        error = null;
+        restored = false;
+        if (lastWritten == null)
+        {
+            return true; // this mod never overwrote this field
+        }
+
+        try
+        {
+            Traverse field = Traverse.Create(typeof(ModelDb)).Field(fieldName);
+            if (!field.FieldExists())
+            {
+                error = "private cache field not found (engine update?)";
+                return false;
+            }
+
+            object? current = field.GetValue();
+            if (current == null)
+            {
+                // The engine (or another writer) cleared the field; the getter will
+                // lazily rebuild it, so nothing this mod wrote is live.
+                lastWritten = null;
+                preMod = null;
+                return true;
+            }
+
+            if (!ReferenceEquals(current, lastWritten))
+            {
+                // Another writer (or the engine) replaced the field after our write:
+                // our instance is no longer live, so there is nothing of ours to
+                // restore and nothing of theirs to overwrite. Never claim that this
+                // restored a vanilla value - only report that our value is gone.
+                Bootstrap.Log.Error($"ChaosBridge: ModelDb.{fieldName} no longer holds this mod's sorted cache (another writer replaced it); leaving the live value untouched.");
+                lastWritten = null;
+                preMod = null;
+                return true;
+            }
+
+            field.SetValue(preMod!);
+            object? after = field.GetValue();
+            if (!ReferenceEquals(after, preMod))
+            {
+                error = "restore write did not verify (read-back mismatch)";
+                return false;
+            }
+
+            restored = true; // verified write-back of the pre-mod value (may be null)
+            lastWritten = null;
+            preMod = null;
+            return true;
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+            return false;
         }
     }
 

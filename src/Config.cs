@@ -59,9 +59,12 @@ internal class ChaosBridgeConfig : SimpleModConfig
     public static string PerCharacterOverrides { get; set; } = "";
 
     /// <summary>
-    /// Stable cross-machine ModelDb pool ordering. This is a global cache behavior and
-    /// is intended to be selected before content preload; disabling it does not rewrite
-    /// an already materialized sorted cache in the current process.
+    /// Stable cross-machine ModelDb pool ordering. This is a global cache behavior:
+    /// enabling mounts the two getter postfixes, disabling actively removes exactly
+    /// those postfixes and restores the pre-mod ModelDb cache instances this mod
+    /// overwrote (see PoolOrder.Disable). If a cache field was replaced by another
+    /// writer, the live value is left untouched and the incomplete restore is logged
+    /// rather than reported as a vanilla restore.
     /// </summary>
     public static bool DeterministicPoolOrder { get; set; } = true;
 

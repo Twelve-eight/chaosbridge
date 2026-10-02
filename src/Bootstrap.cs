@@ -77,11 +77,17 @@ public static class Bootstrap
                 return;
             }
 
-            // If a user enables the global pool-order switch before ModelDb is
-            // materialized, the idempotent Apply path can still mount it safely.
+            // Pool order follows the live config both ways (D09): enabling mounts
+            // (or retries) the idempotent Apply path; disabling must actively remove
+            // the owned postfixes and restore the pre-mod ModelDb cache instances
+            // instead of leaving them behind.
             if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
             {
                 PoolOrder.Apply(_harmony);
+            }
+            else
+            {
+                PoolOrder.Disable(_harmony);
             }
             TryApply();
             TryApplyTransformBatchDedup();
@@ -119,6 +125,20 @@ public static class Bootstrap
             if (string.Equals(args.LoadedAssembly.GetName().Name, AutoAnthonyInterop.AssemblyName, StringComparison.Ordinal))
             {
                 AutoAnthonyInterop.InvalidateCaches();
+            }
+            if (_harmony != null)
+            {
+                // Pool order must track the live config on every retry path (D09):
+                // if it was disabled while this mod was waiting for AutoAnthony,
+                // this is where the unmount/cache restore is retried.
+                if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+                {
+                    PoolOrder.Apply(_harmony);
+                }
+                else
+                {
+                    PoolOrder.Disable(_harmony);
+                }
             }
             TryApply();
             TryApplyTransformBatchDedup();
