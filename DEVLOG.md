@@ -165,3 +165,11 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 - 未推送: 需要新的 Steam 2FA 码; 本轮只备好载荷, 未上传工坊.
 - 未验证: 未做未安装 AutoAnthony 场景的实机反例, 未做多人联机验证.
 - 本段为 2026-09-30 事后补记 (原始工作由 2026-09-30 凌晨会话完成).
+
+## 2026-10-05 Workshop发布暂存准备
+
+- 本轮仅推送前准备, 未上传Workshop, 未调用SteamCMD/读取凭据/消耗登录冷却, 未写Steam安装或共享mod_configs, 未操作游戏.
+- 统一refresh在2026-10-05 UTC+8刷新本仓ChaosBridge暂存, 来源为canonical Release artifact和源码manifest. 本仓后续-Only ChaosBridge -VerifyOnly exit0, 原始命令与输出G:/omp works/.tmp/workshop-prep-20261004-central/r4-real-final-verification-results.json.
+- 本仓来源通过不是全量可上传证明. 全量仅Spire1 REBUILD_REQUIRED, 因另一个Forms会话正在改其源码; 正式Spire1 wrapper GuardsOnly在全量provenance拒绝. -Only不豁免正式上传入口的全量检查.
+- 复制前备份r4-staging-backup.json, 最终本仓各文件hash在r4-final-seven-payloads.json. 原refresh的freshness在复制后核验, 失败不保证全部staging未写; 本次有效刷新不回填旧包.
+- 本轮无新增游戏运行验收. 只精确备份本仓发布暂存与本段日志, 保留已有dirty源码/路径清理/advice删除, 不git add -A. 中央接续入口G:/omp works/Sts/sts2-spire1/docs/CHECKPOINT-workshop-prep-20261005.md.
