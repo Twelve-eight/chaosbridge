@@ -20,5 +20,5 @@
   "CHAOSBRIDGE-PER_CHARACTER_OVERRIDES.title": "角色覆盖配置",
   "CHAOSBRIDGE-PER_CHARACTER_OVERRIDES.hover.desc": "使用分号分隔的 ENTRY=MODE;ENTRY2=MODE2 格式. 无效条目会被忽略. 下局锁存.",
   "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.title": "启用确定性卡池顺序",
-  "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.hover.desc": "按稳定顺序排列 ModelDb 卡池, 让不同机器上的重复卡牌 ID 归属保持确定. 请在内容预加载前选择; 当前进程不会因关闭而重写已经物化的缓存."
+  "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.hover.desc": "按稳定顺序排列 ModelDb 卡池, 让不同机器上的重复卡牌 ID 归属保持确定. 请在内容预加载前选择; 关闭时本模组会精确卸载自己的补丁并还原它写过的 ModelDb 缓存实例, 验证不通过则保持原状并报告."
 }

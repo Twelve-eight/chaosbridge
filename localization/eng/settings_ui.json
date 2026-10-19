@@ -20,5 +20,5 @@
   "CHAOSBRIDGE-PER_CHARACTER_OVERRIDES.title": "Per-character overrides",
   "CHAOSBRIDGE-PER_CHARACTER_OVERRIDES.hover.desc": "Semicolon-separated entries in the form ENTRY=MODE;ENTRY2=MODE2. Invalid entries are ignored. Values are latched for the next run.",
   "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.title": "Enable deterministic pool order",
-  "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.hover.desc": "Sorts ModelDb card pools into a stable order to keep duplicate card-id ownership deterministic across machines. Select before content preload; disabling does not rewrite an already materialized cache in the current process."
+  "CHAOSBRIDGE-DETERMINISTIC_POOL_ORDER.hover.desc": "Sorts ModelDb card pools into a stable order to keep duplicate card-id ownership deterministic across machines. Select before content preload; disabling removes exactly the patches this mod mounted and restores the ModelDb cache instances it overwrote, and leaves them untouched (reporting) if verification fails."
 }
