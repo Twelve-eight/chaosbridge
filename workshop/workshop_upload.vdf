@@ -38,6 +38,6 @@
 [list]
 [*]与 [b]Qurious Crafting - Relics(怪异炼化 - 遗物)[/b] 同装安全(其变形相关修复与遗物池互不干扰)
 [/list]"
-	"changenote"		"v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup. Also in this build: CB-1 performance fix (2026-09-15) - the Reorder fast path allocated a capturing-lambda closure on every read (24.0 B/op measured). The closure is gone, so the steady read path measures 0.001 B/op (136 B over 200k reads). No behaviour change intended."
+	"changenote"		"v0.2.3: “确定性池顺序”开关改为可逆. 关闭时精确卸载本功能挂载的补丁并还原它写过的 ModelDb 缓存实例; 若读回值与写入值不一致(被其它 mod 改过), 则保持原状并报告, 不会误伤他人的补丁. 以前关闭只是停止改写新缓存, 已物化的缓存需要重启游戏才复原. --- v0.2.2: 去除对 Auto-Anthonyology 的编译期硬引用. 此前发布件的程序集引用表硬引用了 AutoAnthony, 而本 mod 声明的是软依赖(未安装时静默失效), 导致未安装 Auto-Anthonyology 的用户在首次触发桥接代码时抛 TypeLoadException. 现改为纯反射网关: 未安装时安全降级, 其余行为不变. --- v0.2.1: transform-batch dedup cold-start fix - the exclusion set is now seeded by every batch result, so same-batch duplicates (e.g. two identical cards from one Pandora's Box) are actually prevented; previous builds never engaged the dedup. Also in this build: CB-1 performance fix (2026-09-15) - the Reorder fast path allocated a capturing-lambda closure on every read (24.0 B/op measured). The closure is gone, so the steady read path measures 0.001 B/op (136 B over 200k reads). No behaviour change intended."
 	"publishedfileid"		"3801304105"
 }
