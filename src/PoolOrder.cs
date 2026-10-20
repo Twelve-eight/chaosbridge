@@ -88,7 +88,15 @@ internal static class PoolOrder
             // closed: if any earlier mount survived (for example a config edit that
             // bypassed OnConfigChanged), remove it now. Disable is reentrant on
             // MountGate and idempotent.
-            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+            // Out of run the LIVE config is authoritative (P1 S6): BaseLib's
+            // restore-defaults path fires OnConfigReloaded only, and this call site
+            // must re-mount deterministic ordering from the new value without being
+            // masked by an earlier pending snapshot. Mid-run the latched view wins,
+            // so an edit can never re-order the active run.
+            bool orderEnabled = AutoAnthonyInterop.RawIsRunActive
+                ? ChaosBridgeConfig.IsDeterministicPoolOrderEnabledForCurrentRun
+                : ChaosBridgeConfig.IsDeterministicPoolOrderEnabled;
+            if (!orderEnabled)
             {
                 // Always delegate to Disable, including Failed states with no plan:
                 // a concurrent getter may have written cache bookkeeping before a
@@ -215,6 +223,37 @@ internal static class PoolOrder
             // remove exactly these (target, postfix) pairs when the config is turned off.
             SetStatus(ChaosBridgePatchStatus.Applied, $"all {plan.Length} pool-order postfixes verified");
             Bootstrap.Log.Info("ChaosBridge: deterministic pool order patches mounted and verified (2 postfixes).");
+        }
+    }
+
+    /// <summary>
+    /// Run-boundary reconciliation (D09 extension). Global behavior groups cannot
+    /// change identity in the middle of a run, so a mid-run config edit is held and
+    /// this method is called on the true -> false edge: if the new run's latched gate
+    /// is disabled, the owned postfixes are removed and the pre-mod ModelDb cache
+    /// instances are restored; if it is enabled, Apply retries any incomplete mount.
+    /// Out of run the live gate is authoritative.
+    /// </summary>
+    internal static void Reconcile(Harmony harmony)
+    {
+        if (harmony == null)
+        {
+            return;
+        }
+        if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabledForCurrentRun)
+        {
+            Apply(harmony);
+        }
+        else
+        {
+            Disable(harmony);
+        }
+        // Reconcile is also the retry point after a failed close; retry once more
+        // so a transient unpatch/cache-restore failure is attempted at this edge.
+        if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabledForCurrentRun
+            && Status == ChaosBridgePatchStatus.Partial)
+        {
+            Disable(harmony);
         }
     }
 
@@ -388,7 +427,7 @@ internal static class PoolOrder
         // gate and returns the original sequence without touching the cache.
         lock (MountGate)
         {
-            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+            if (!ChaosBridgeConfig.IsDeterministicPoolOrderEnabledForCurrentRun)
             {
                 return source;
             }

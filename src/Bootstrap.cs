@@ -34,6 +34,9 @@ public static class Bootstrap
     {
         _config = new ChaosBridgeConfig();
         _config.ConfigChanged += OnConfigChanged;
+        // BaseLib's restore-defaults path fires OnConfigReloaded only, so subscribe to
+        // both events; the handler is idempotent.
+        _config.OnConfigReloaded += OnConfigReloaded;
         ModConfigRegistry.Register(ModId, _config);
 
         // Reliable pre-run snapshot. The mod initializer runs before any run can be
@@ -43,6 +46,9 @@ public static class Bootstrap
         // edge in ChaosBridgeConfig.ObserveRunState.
         _ = AutoAnthonyInterop.RawIsRunActive;
         ChaosBridgeConfig.PrepareRunSettings();
+        // A run may be abandoned without any config edit, so reconcile global behavior
+        // groups on the raw run-end edge as well.
+        ChaosBridgeConfig.RunEnded += OnRunEnded;
 
         _harmony = new Harmony(ModId);
 
@@ -77,25 +83,80 @@ public static class Bootstrap
                 return;
             }
 
-            // Pool order follows the live config both ways (D09): enabling mounts
-            // (or retries) the idempotent Apply path; disabling must actively remove
-            // the owned postfixes and restore the pre-mod ModelDb cache instances
-            // instead of leaving them behind.
-            if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
-            {
-                PoolOrder.Apply(_harmony);
-            }
-            else
-            {
-                PoolOrder.Disable(_harmony);
-            }
+            // Pool order is a run-latched global group: during a run the edit is held
+            // (ReconcileOutOfRunPoolOrder returns early), and the run-end edge applies
+            // it. Out of run it is applied immediately.
             TryApply();
             TryApplyTransformBatchDedup();
             EnsureAssemblyLoadWatch();
+            // Mid-run edits to the pool-order group are held by the run snapshot;
+            // out of run they take effect immediately.
+            ReconcileOutOfRunPoolOrder();
         }
         catch (Exception error)
         {
             Log.Error($"ChaosBridge config change handling failed: {error.Message}");
+        }
+    }
+
+    private static void OnConfigReloaded()
+    {
+        try
+        {
+            // Restore-defaults reaches this path (it does not raise ConfigChanged), so
+            // apply the same reconciliation here. NotifySettingsChangedIfIdle observes
+            // the raw AutoAnthony run state first and refreshes the pending pre-run
+            // snapshot out of run; the pool-order reconciliation below then reads the
+            // NEW snapshot instead of the previous pending one (P1 S6).
+            ChaosBridgeConfig.NotifySettingsChangedIfIdle();
+            if (_harmony == null)
+            {
+                return;
+            }
+            TryApply();
+            TryApplyTransformBatchDedup();
+            EnsureAssemblyLoadWatch();
+            ReconcileOutOfRunPoolOrder();
+        }
+        catch (Exception error)
+        {
+            Log.Error($"ChaosBridge config reload handling failed: {error.Message}");
+        }
+    }
+
+    private static void OnRunEnded()
+    {
+        try
+        {
+            if (_harmony != null)
+            {
+                PoolOrder.Reconcile(_harmony);
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error($"ChaosBridge run-end reconciliation failed: {error.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Reconcile the global pool-order group against the live config when no run is
+    /// active. Deferred until the run-end edge, so an already materialized run is
+    /// never re-ordered mid-run.
+    /// </summary>
+    private static void ReconcileOutOfRunPoolOrder()
+    {
+        if (_harmony == null || AutoAnthonyInterop.RawIsRunActive)
+        {
+            return;
+        }
+        if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
+        {
+            PoolOrder.Apply(_harmony);
+        }
+        else
+        {
+            PoolOrder.Disable(_harmony);
         }
     }
 
@@ -105,7 +166,8 @@ public static class Bootstrap
         {
             return;
         }
-        bool needsAutoAnthony = ChaosBridgeConfig.EnableCharacterBridge || ChaosBridgeConfig.EnableTransformBatchDedup;
+        bool needsAutoAnthony = ChaosBridgeConfig.EnableCharacterBridge
+            || ChaosBridgeConfig.IsTransformBatchDedupEnabledForCurrentRun;
         if (!needsAutoAnthony || AutoAnthonyInterop.IsLoaded)
         {
             return;
@@ -128,17 +190,9 @@ public static class Bootstrap
             }
             if (_harmony != null)
             {
-                // Pool order must track the live config on every retry path (D09):
-                // if it was disabled while this mod was waiting for AutoAnthony,
-                // this is where the unmount/cache restore is retried.
-                if (ChaosBridgeConfig.IsDeterministicPoolOrderEnabled)
-                {
-                    PoolOrder.Apply(_harmony);
-                }
-                else
-                {
-                    PoolOrder.Disable(_harmony);
-                }
+                // Pool order must track the config on every retry path (D09). During
+                // a run the latched value wins; out of run the live value wins.
+                PoolOrder.Reconcile(_harmony);
             }
             TryApply();
             TryApplyTransformBatchDedup();
@@ -150,9 +204,18 @@ public static class Bootstrap
         }
     }
 
-    private static void TryApply()
+    internal static void TryApply()
     {
-        if (_harmony == null || HookApplied)
+        if (_harmony == null)
+        {
+            return;
+        }
+        // Retry when the From bridge previously lost a foreign-ownership race and was
+        // removed by the registry. FromPostfixes.Apply is mount-idempotent (it checks
+        // its exact postfix method before patching), so a false HookApplied never
+        // stacks duplicates; a true HookApplied short-circuits the common path.
+        HookApplied = FromPostfixes.HasAllPostfixes();
+        if (HookApplied)
         {
             return;
         }
@@ -162,21 +225,22 @@ public static class Bootstrap
         }
 
         int patched = FromPostfixes.Apply(_harmony);
-        if (patched == FromPostfixes.ExpectedHookCount)
+        if (patched == FromPostfixes.ExpectedHookCount && FromPostfixes.HasAllPostfixes())
         {
             HookApplied = true;
             Log.Info($"ChaosBridge active ({patched} From postfixes; characters register lazily at first run; pool identity uses the latched config).");
             return;
         }
 
-        // A zero or partial result is retryable. Do not claim a usable bridge.
+        // A zero or partial result, or a post-mount probe disagreement, is
+        // retryable. Do not claim a usable bridge.
         HookApplied = false;
         Log.Error($"ChaosBridge: AutoAnthony From bridge incomplete ({patched}/{FromPostfixes.ExpectedHookCount}); it remains disabled until all supported overloads are mounted.");
     }
 
     private static void TryApplyTransformBatchDedup()
     {
-        if (_harmony == null || !ChaosBridgeConfig.EnableChaosBridge || !ChaosBridgeConfig.EnableTransformBatchDedup || !AutoAnthonyInterop.IsLoaded)
+        if (_harmony == null || !ChaosBridgeConfig.IsTransformBatchDedupEnabledForCurrentRun || !AutoAnthonyInterop.IsLoaded)
         {
             return;
         }
@@ -289,6 +353,61 @@ internal static class FromPostfixes
 {
     internal const int ExpectedHookCount = 3;
 
+    /// <summary>True when all three supported From overloads carry this feature's
+    /// exact postfix with the ChaosBridge owner id. Probe failures report and return
+    /// false so the caller retries instead of assuming a mount is present.</summary>
+    internal static bool HasAllPostfixes()
+    {
+        try
+        {
+            Type? mappingType = AutoAnthonyInterop.ResolveType("AutoAnthony.Patches.ChaosCharacterMapping");
+            if (mappingType == null)
+            {
+                return false;
+            }
+            int count = 0;
+            foreach (MethodInfo from in SupportedFromMethods(mappingType))
+            {
+                string? postfixName = PostfixNameFor(from);
+                MethodInfo? postfix = postfixName == null ? null : AccessTools.Method(typeof(FromPostfixes), postfixName);
+                if (postfix != null && HasPostfix(from, postfix))
+                {
+                    count++;
+                }
+            }
+            return count == ExpectedHookCount;
+        }
+        catch (Exception e)
+        {
+            Bootstrap.Log.Error($"ChaosBridge: From-postfix probe failed: {e.Message}");
+            return false;
+        }
+    }
+
+    private static IEnumerable<MethodInfo> SupportedFromMethods(Type mappingType)
+    {
+        return mappingType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+            .Where(m => m.Name == "From"
+                && m.GetParameters().Length == 1
+                && PostfixNameFor(m) != null);
+    }
+
+    private static string? PostfixNameFor(MethodInfo from)
+    {
+        ParameterInfo[] ps = from.GetParameters();
+        if (ps.Length != 1)
+        {
+            return null;
+        }
+        return ps[0].ParameterType.FullName switch
+        {
+            "MegaCrit.Sts2.Core.Models.CharacterModel" => nameof(FromCharacter),
+            "MegaCrit.Sts2.Core.Saves.SerializableRun" => nameof(FromSave),
+            "MegaCrit.Sts2.Core.Runs.RunHistory" => nameof(FromHistory),
+            _ => null,
+        };
+    }
+
     internal static int Apply(Harmony harmony)
     {
         Type? mappingType = AutoAnthonyInterop.ResolveType("AutoAnthony.Patches.ChaosCharacterMapping");
@@ -299,23 +418,10 @@ internal static class FromPostfixes
         }
 
         int count = 0;
-        foreach (MethodInfo from in mappingType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
-                     .Where(m => m.Name == "From"))
+        foreach (MethodInfo from in SupportedFromMethods(mappingType))
         {
-            ParameterInfo[] ps = from.GetParameters();
-            string? postfixName = ps.Length == 1 ? ps[0].ParameterType.FullName switch
-            {
-                "MegaCrit.Sts2.Core.Models.CharacterModel" => nameof(FromCharacter),
-                "MegaCrit.Sts2.Core.Saves.SerializableRun" => nameof(FromSave),
-                "MegaCrit.Sts2.Core.Runs.RunHistory" => nameof(FromHistory),
-                _ => null,
-            } : null;
-            if (postfixName == null)
-            {
-                continue;
-            }
-
-            MethodInfo? postfix = AccessTools.Method(typeof(FromPostfixes), postfixName);
+            string? postfixName = PostfixNameFor(from);
+            MethodInfo? postfix = postfixName == null ? null : AccessTools.Method(typeof(FromPostfixes), postfixName);
             if (postfix == null)
             {
                 Bootstrap.Log.Error($"ChaosBridge: postfix method {postfixName} was not found.");
@@ -335,12 +441,12 @@ internal static class FromPostfixes
                 }
                 else
                 {
-                    Bootstrap.Log.Error($"ChaosBridge: patch From({ps[0].ParameterType.Name}) was not observable after mount.");
+                    Bootstrap.Log.Error($"ChaosBridge: patch From({from.GetParameters()[0].ParameterType.Name}) was not observable after mount.");
                 }
             }
             catch (Exception e)
             {
-                Bootstrap.Log.Error($"ChaosBridge: patch From({ps[0].ParameterType.Name}) failed: {e.Message}");
+                Bootstrap.Log.Error($"ChaosBridge: patch From({from.GetParameters()[0].ParameterType.Name}) failed: {e.Message}");
             }
         }
         return count;
@@ -362,6 +468,10 @@ internal static class FromPostfixes
         // of letting an edit from the unobserved window enter the current run.
         _ = AutoAnthonyInterop.RawIsRunActive;
         ChaosBridgeConfig.PrepareRunSettings();
+        // TryApply may have been gated off earlier in the process (or when the
+        // character group was off); the first From call is the retry point that
+        // restores the From postfixes before they are needed for this run.
+        Bootstrap.TryApply();
         if (!ChaosBridgeConfig.IsCharacterBridgeEnabledForActivation)
         {
             return;
@@ -382,6 +492,7 @@ internal static class FromPostfixes
     {
         _ = AutoAnthonyInterop.RawIsRunActive;
         ChaosBridgeConfig.PrepareRunSettings();
+        Bootstrap.TryApply();
         if (!ChaosBridgeConfig.IsCharacterBridgeEnabledForActivation)
         {
             return;
@@ -394,6 +505,7 @@ internal static class FromPostfixes
     {
         _ = AutoAnthonyInterop.RawIsRunActive;
         ChaosBridgeConfig.PrepareRunSettings();
+        Bootstrap.TryApply();
         if (!ChaosBridgeConfig.IsCharacterBridgeEnabledForActivation)
         {
             return;
