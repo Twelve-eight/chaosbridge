@@ -1,5 +1,6 @@
 .godot/
 .tmp/
+.nuget/
 bin/
 obj/
 *.user
