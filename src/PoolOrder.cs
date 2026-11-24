@@ -14,11 +14,16 @@ namespace ChaosBridge;
 /// same mod list can resolve a duplicate card id to DIFFERENT pools - transform
 /// candidates and card frames diverge, MP saves split. This patch stabilizes the
 /// sequence into blocks:
-///   0 = the five engine character pools (original relative order),
+///   0 = the six engine character pools (original relative order),
 ///   1 = every other pool from the character-pool sequence, keyed by ModelId.Entry
 ///       (ordinal - the only cross-machine-stable handle),
 ///   2 = the seven engine shared pools (original relative order),
-///   3 = anything else (original relative order, after block 2).
+///   3 = anything else (ModelId.Entry ordinal, then type full name - the same
+///       cross-machine handles as block 1 - after block 2); a complete tie keeps the
+///       input order.
+/// Block 3 is only ranked while at least one block-1 pool exists. With no block-1 pool
+/// the customCount == 0 pass-through returns the input sequence untouched (the engine's
+/// own cache is not written), so appended shared/foreign pools keep their relative order.
 /// The sorted sequence is written back into ModelDb's private static cache fields -
 /// the getters short-circuit from them once Preload() has materialized, so a pure
 /// return-value fix would only apply to the very first read.
@@ -64,6 +69,11 @@ internal static class PoolOrder
     private static IEnumerable<CardPoolModel>? _lastWrittenAllCardPools;
     private static IEnumerable<CardPoolModel>? _preModCharacterCardPools;
     private static IEnumerable<CardPoolModel>? _lastWrittenCharacterCardPools;
+
+    // Resolved-card invalidation state (see InvalidateResolvedCardPools): the private
+    // CardModel._pool field, resolved once, plus a one-shot warning for engine drift.
+    private static FieldInfo? _cardPoolCacheField;
+    private static bool _cardPoolInvalidationWarned;
 
     /// <summary>Last mount outcome (D06 contract). Applied is the only terminal
     /// state: it is committed only after both target getters are positively verified
@@ -499,8 +509,9 @@ internal static class PoolOrder
         }
         if (customCount == 0)
         {
-            // engine-only sequence (possibly with appended shared/foreign pools) is
-            // already canonical - leave the engine's own cached sequence untouched
+            // No block-1 pool: pass through untouched and do not write the engine cache.
+            // This is not a canonicality claim - appended block-3 pools keep their input
+            // relative order here because Compare never runs for this sequence.
             verified = source;
             return source;
         }
@@ -519,6 +530,22 @@ internal static class PoolOrder
         if (!written)
         {
             return source;
+        }
+
+        // The sorted sequence is now live in ModelDb's cache, but CardModel.Pool memoizes
+        // its owner in the private instance field _pool (host CardModel.cs:45,363-377)
+        // and ModelDb.Preload resolves every card once the caches exist
+        // (OneTimeInitialization.cs:103). Any mount or re-sort that happens after those
+        // reads - the out-of-run config toggle, a retry after a failed mount, or an engine
+        // cache invalidation followed by a content change - would otherwise leave already
+        // resolved cards (and their portrait/frame paths, CardModel.cs:165,346) on the
+        // previous order while the cache claims to be deterministic. Only the combined
+        // sequence is invalidated: Card.Pool reads ModelDb.AllCardPools, never
+        // AllCharacterCardPools. Disable deliberately does not invalidate - the accepted
+        // contract leaves existing card references alone.
+        if (allPoolsSequence)
+        {
+            InvalidateResolvedCardPools();
         }
 
         verified = sorted;
@@ -592,7 +619,16 @@ internal static class PoolOrder
         {
             return Array.IndexOf(EngineSharedPoolOrder, a.GetType()).CompareTo(Array.IndexOf(EngineSharedPoolOrder, b.GetType()));
         }
-        return 0; // block 3 has no cross-machine-stable handle - keep sequence order
+        // Block 3: a pool in the combined sequence that no character owns. Its engine
+        // position is mod load order, which the loader does not make stable (equal-priority
+        // mods come out of a PriorityQueue heap; see docs/knowledge/sts2/systems/mod-loading.md
+        // 1.5/6.4), so ModelId.Entry is the only cross-machine handle - the same argument that
+        // sorts block 1. Type name breaks Entry ties (two mods may ship the same pool Entry);
+        // a complete tie keeps sequence order.
+        int byEntry = string.CompareOrdinal(a.Id.Entry, b.Id.Entry);
+        return byEntry != 0
+            ? byEntry
+            : string.CompareOrdinal(a.GetType().FullName, b.GetType().FullName);
     }
 
     // Engine fixed orders, from the decompiled ModelDb (AllCharacters / AllSharedCardPools
@@ -600,7 +636,7 @@ internal static class PoolOrder
     private static readonly Type[] EngineCharacterPoolOrder =
     [
         typeof(IroncladCardPool), typeof(SilentCardPool), typeof(RegentCardPool),
-        typeof(NecrobinderCardPool), typeof(DefectCardPool),
+        typeof(NecrobinderCardPool), typeof(DefectCardPool), typeof(FoolCardPool),
     ];
 
     private static readonly Type[] EngineSharedPoolOrder =
@@ -780,6 +816,66 @@ internal static class PoolOrder
         {
             error = e.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Clear CardModel's memoized pool owner for every registered card so the next
+    /// Card.Pool read resolves against the sequence this mod just verified. The field
+    /// is private per-instance state (CardModel.cs:45); ModelDb.All is the content
+    /// dictionary and never reads a pool getter, so this cannot re-enter a postfix.
+    /// Best effort by design: a missing field or a failed write is logged once and the
+    /// already verified ModelDb cache write stands - new resolutions still follow the
+    /// deterministic order. Only canonical models are visited; AbstractModel.MutableClone is
+    /// a MemberwiseClone (AbstractModel.cs:171-178) and CardModel.DeepCloneFields
+    /// (CardModel.cs:1314-1353) does not clear _pool, so pre-existing mutable clones and
+    /// clones made from a canonical that still holds an owner keep their memoized pool.
+    /// The declared apply paths are out-of-run (boot before any clone, or the out-of-run
+    /// config reconcile), where no live clone exists.
+    /// </summary>
+    private static void InvalidateResolvedCardPools()
+    {
+        try
+        {
+            FieldInfo? field = _cardPoolCacheField ??= typeof(CardModel).GetField(
+                "_pool", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field == null)
+            {
+                if (!_cardPoolInvalidationWarned)
+                {
+                    _cardPoolInvalidationWarned = true;
+                    Bootstrap.Log.Error("ChaosBridge: CardModel._pool not found (engine update?) - cards already resolved keep the previous pool order.");
+                }
+                return;
+            }
+
+            int cleared = 0;
+            foreach (AbstractModel model in ModelDb.All)
+            {
+                if (model is not CardModel card)
+                {
+                    continue;
+                }
+                if (field.GetValue(card) == null)
+                {
+                    continue;
+                }
+                field.SetValue(card, null);
+                cleared++;
+            }
+
+            if (cleared > 0)
+            {
+                Bootstrap.Log.Info($"ChaosBridge: deterministic pool order invalidated {cleared} resolved card pool reference(s).");
+            }
+        }
+        catch (Exception e)
+        {
+            if (!_cardPoolInvalidationWarned)
+            {
+                _cardPoolInvalidationWarned = true;
+                Bootstrap.Log.Error($"ChaosBridge: resolved card-pool invalidation failed ({e.Message}) - cards already resolved keep the previous order; the sorted cache write stands.");
+            }
         }
     }
 

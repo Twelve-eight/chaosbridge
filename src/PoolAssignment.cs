@@ -32,8 +32,6 @@ internal static class PoolAssignment
     // a later run's latched config no longer wants this redirect.
     private static readonly ConcurrentDictionary<MethodBase, Type> RedirectPoolTypes = new();
 
-    internal static int MountedRedirectCount => RedirectPoolTypes.Count;
-
     /// <summary>Apply a getter redirect. Returns Applied only after positive
     /// verification; Partial when a failed mount could not be cleaned up.</summary>
     internal static ChaosBridgePatchStatus PatchGetter(Harmony harmony, MethodInfo getter, PoolMode mode)
@@ -378,13 +376,15 @@ internal static class PoolAssignment
     // Single gate: AutoAnthony.ChaosRunDefinitions.IsRunActive (read reflectively) -
     // identical to v0.1 PoolPrefix and to AA's own pool patches; outside chaos runs
     // every getter passes through untouched.
-    private static bool ReplaceColorless(ref CardPoolModel __result, MethodBase __originalMethod)
+    private static bool ReplaceColorless(CharacterModel? __instance, ref CardPoolModel __result, MethodBase __originalMethod)
     {
         // Behavioral gate = committed registry state, not the mere presence of a
         // Harmony entry. If the registry does not claim this exact getter with the
-        // Colorless mode, a residual prefix passes through to the native pool.
+        // Colorless mode for THIS character instance, a residual prefix passes through
+        // to the native pool. The instance decides because one CardPool getter
+        // MethodInfo can be shared by several characters.
         if (!AutoAnthonyInterop.IsRunActive
-            || !Registry.IsRedirectActiveFor(__originalMethod, PoolMode.Colorless))
+            || !Registry.IsRedirectActiveFor(__originalMethod, __instance?.GetType(), PoolMode.Colorless))
         {
             return true;
         }
@@ -395,13 +395,14 @@ internal static class PoolAssignment
     // Shared prefix for every AutoAnthony Chaos*CardPool redirect. __originalMethod is
     // the patched getter; its resolved AA pool type comes from RedirectPoolTypes, and the
     // pool instance is fetched via reflective ModelDb.CardPool<T>() (MakeGenericMethod).
-    private static bool ReplaceChaosPool(ref CardPoolModel __result, MethodBase __originalMethod)
+    private static bool ReplaceChaosPool(CharacterModel? __instance, ref CardPoolModel __result, MethodBase __originalMethod)
     {
-        // Behavioral gate = committed registry mode for this exact getter. Mode and
-        // target type are derived from the same committed entry, so a residual
-        // Chaos prefix belonging to a previous mode can never redirect the new pool.
+        // Behavioral gate = committed registry mode for this exact getter AND character
+        // instance. Mode and target type are derived from the same committed entry, so a
+        // residual Chaos prefix belonging to a previous mode can never redirect the new
+        // pool, and a character sharing the getter keeps its own identity.
         if (!AutoAnthonyInterop.IsRunActive
-            || !Registry.TryGetCommittedRedirectMode(__originalMethod, out PoolMode mode))
+            || !Registry.TryGetCommittedRedirectMode(__originalMethod, __instance?.GetType(), out PoolMode mode))
         {
             return true;
         }

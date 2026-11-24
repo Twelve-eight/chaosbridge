@@ -148,7 +148,6 @@ internal class ChaosBridgeConfig : SimpleModConfig
             }
             _lastObservedRunActive = active;
         }
-        _lastRawRunStateActive = active;
         // Notify outside the lock: the handler may reconcile global behavior
         // groups (PoolOrder) whose config reads take the same gate.
         if (runEnded)
@@ -195,11 +194,6 @@ internal class ChaosBridgeConfig : SimpleModConfig
         bool rawActive = AutoAnthonyInterop.RawIsRunActive;
         NotifySettingsChanged(rawActive);
     }
-
-    // Last raw run state observed through ObserveRunState. Used only by
-    // NotifySettingsChangedIfIdle, which cannot perform an observation itself.
-    private static volatile bool _lastRawRunStateActive;
-    private static bool RawRunStateActive => _lastRawRunStateActive;
 
     internal static bool IsCharacterBridgeEnabledForActivation =>
         GetDecisionSettings().EnableChaosBridge && GetDecisionSettings().EnableCharacterBridge;

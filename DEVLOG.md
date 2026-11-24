@@ -65,6 +65,8 @@ enough to resume with zero chat context. v0.1 history (sessions 26-28) lives in
   接管且可选的 modded 角色；现安装所有可选 modded 角色都归 Spire1 桥——需临时挪走
   Spire1（v0.1 e2e 同款操作，需用户授权）或装第三方角色 mod）；② Colorless 模式
   回归跑一把；③ MP 双端确定性（人工）。
+  （2026-10-26 静态复核：②③ 的确定性已静态论证，① 的静态前提已确认；三项实机验收仍未做，
+  跑法与判据见文末 2026-10-26 条目的冒烟清单。）
 
 ### 跨项目发现（转交 sts2-spire1）
 
@@ -173,3 +175,95 @@ aaab5d3 (2026-09-08) 加入的规则 D:CardCmd.Transform / CardFactory
 - 本仓来源通过不是全量可上传证明. 全量仅Spire1 REBUILD_REQUIRED, 因另一个Forms会话正在改其源码; 正式Spire1 wrapper GuardsOnly在全量provenance拒绝. -Only不豁免正式上传入口的全量检查.
 - 复制前备份r4-staging-backup.json, 最终本仓各文件hash在r4-final-seven-payloads.json. 原refresh的freshness在复制后核验, 失败不保证全部staging未写; 本次有效刷新不回填旧包.
 - 本轮无新增游戏运行验收. 只精确备份本仓发布暂存与本段日志, 保留已有dirty源码/路径清理/advice删除, 不git add -A. 中央接续入口G:/omp works/Sts/sts2-spire1/docs/CHECKPOINT-workshop-prep-20261005.md.
+
+## 2026-10-26 0.2.3 静态复核: 确定性缺口修复 + README 诚实化
+
+本轮只做静态工作: 未构建, 未部署, 未启动游戏, 未 push, 未改工坊暂存. 复核对象 = HEAD
+`b3fc265`(0.2.3 发布实现; 前一个提交 `c5dee43` 只是工坊暂存去掉 pdb). 上文 2026-09-04 段
+的三项 PENDING 仍未实机验收; 本轮把能静态闭合的部分闭合, 并给出实机清单.
+
+### 发现(对照反编译 v0.111.0; 逐条引用见 `.tmp/reports-verify/mods/chaosbridge-20261026.md`)
+
+- 规则 B 的引擎事实成立: `ModelDb.cs:120` `AllCardPools => _allCardPools ?? (_allCardPools =
+  AllCharacterCardPools.Concat(AllSharedCardPools).Distinct())`, `:140` `AllCharacterCardPools =>
+  _allCharacterCardPools ?? (_allCharacterCardPools = AllCharacters.Select(c => c.CardPool))`,
+  私有字段在 `:30-32`. 所以"写回缓存字段"是必需的, 代码注释与实现一致.
+- 块序与引擎数组字面量一致: `AllCharacters` = Ironclad/Silent/Regent/Necrobinder/Defect
+  (`ModelDb.cs:145-152`); `AllSharedCardPools` = 7 个共享池(`:126-135`). 引擎-only 时排序结果
+  = 原序, 无原版回归.
+- `CardModel.Pool` 对 `ModelDb.AllCardPools` first-wins 并缓存 `_pool`(`CardModel.cs:298-317`).
+- `CharacterModel.CardPool` 是 abstract(`CharacterModel.cs:105`) -> 每个角色都有真实 override
+  可 patch(与 Spire1 池属性"未 override"陷阱不同).
+- 变形去重与 vanilla 同漏斗: `CardFactory.GetDefaultTransformationOptions`(`:170-175`) ->
+  `GetFilteredTransformationOptions`(`:177-181`); `Rng.NextItem<T>` 走 T[] 快路径, 非空时只
+  消耗一次 `NextInt`(`Rng.cs:289-299`) -> 去重不改变 RNG 抽取次数.
+- 无未播种 RNG: `src/` 无 `Random`/`Guid`/`DateTime` 使用; 变形只消费传入的 `Rng`.
+
+### 修复(本轮改动的四个缺陷 + 两处清理)
+
+1. `PoolOrder.Compare` 块 3 曾 `return 0`(保持加载顺序). 同优先级 mod 的出队顺序是
+   `PriorityQueue` 堆序且无二级键(`docs/knowledge/sts2/systems/mod-loading.md` 1.5/6.4) ->
+   跨机器不稳定. 改为按 `ModelId.Entry` ordinal, 再按类型全名破平.
+2. 规则 C 日志取 `HashSet<ModelId>` 枚举首项; 字符串哈希按进程随机化 -> 双端同内容打出不同
+   ID. 先按 `ModelId.Entry` 排序再取首项.
+3. `AutoAnthonyInterop.IroncladGenChar` 原为 `Enum.ToObject(t, 0)`, 即假设 AA 的
+   `GeneratedCharacter.Ironclad == 0`(工作区无 AA 反编译可证). 改为按名解析 + `Enum.IsDefined`
+   校验, 失败才回退 0 并打日志.
+4. 共享 getter(mod 在基类实现一次 `CardPool`)下 redirect 门按 getter 判定, 提交"最后一个赢":
+   Native 角色会静默取消兄弟角色的 redirect, 反过来会把 Native 角色重定向到别人的池, 而注册
+   顺序跟 mod 加载顺序. 改为: 前缀门逐角色(`__instance` + `RegisteredModes`), 物理 getter 状态
+   只由 `BuildGetterClaims` 的确定性 claimant(Entry ordinal 最小)操作, 兄弟角色只提交身份;
+   两个不同 redirect 争同一 getter 时兄弟降级 NATIVE 并打 error.
+5. 清理: 删死成员 `Config.RawRunStateActive`/`_lastRawRunStateActive` 与
+   `PoolAssignment.MountedRedirectCount`; `ModelDb.CardPool<T>` 反射改为"恰好一个候选才接受"
+   (原来 `FirstOrDefault` 依赖反射枚举顺序).
+
+### 静态闭合 / 仍 PENDING
+
+- ① NATIVE 端到端: 静态前提确认(Native 模式零 getter patch; AA 载体 = `GeneratedCharacter.Ironclad`
+  按名解析; `StartingDeck` 全程无引用). 实机仍缺"未被 Spire1 桥接管且可选"的 modded 角色.
+- ② Colorless 回归: 静态路径确认(`ReplaceColorless` -> 引擎 `ColorlessCardPool`; 门 = AA
+  `IsRunActive` + 逐角色已提交模式). 实机待跑.
+- ③ MP 双端确定性: 静态论证闭合(配置一致时, 池序/去重/RNG 抽取次数都是跨机器稳定键的纯函数;
+  README "Multiplayer note" 已写明三个内容相关开关). 实机双端对局仍 PENDING.
+- 文档: README "Verified" 按实际证据重写(旧文把 0.2.0 单种子冒烟当成 0.2.3 结论); DEVELOP 补
+  §4 规则 E 与块 3 说明. 本轮无新增实机证据.
+
+### 实机冒烟清单(构建后在有游戏窗口时执行)
+
+前置
+- 构建: `NUGET_PACKAGES="G:\omp works\.npm-cache\nuget-packages" dotnet build -c Release`(仓库根). 期望 0 error(本轮未构建, warning 数未记录).
+- 部署: `<game>/mods/ChaosBridge/`(`ChaosBridge.dll` + `ChaosBridge.json`). 测试副本可用 `E:/Slay the Spire 2`, `E:/sts2smokeA`, `Sts/_runtime/sts2-test-client-B`.
+- 日志: `%APPDATA%\Slay the Spire2\logs\godot.log`; 配置 `%APPDATA%\Slay the Spire2\mod_configs\ChaosBridge.cfg`.
+- 必备 mods: BaseLib(>=3.4.5), Auto-Anthonyology, ChaosBridge;另需至少一个 modded 角色(见会话 A).
+
+会话 A —— NATIVE 端到端(需一个本桥接管的可选 modded 角色)
+1. 让该角色不被 Spire1 桥接管: 把 `mods/Spire1` 整个目录移出 `mods/`(v0.1 e2e 同款操作, 需授权), 或另装一个 Spire1 不认识的第三方角色 mod.
+2. 启动到主菜单, grep `ChaosBridge:` 期望:
+   - `deterministic pool order patches mounted and verified (2 postfixes).`
+   - `ChaosBridge active (3 From postfixes; ...`
+   - `registry scan Applied (`
+   - `-> Ironclad activation carrier`
+   - `pool mode Off -> NATIVE.`(首次注册该角色)
+   - `shared-card audit: clean (` 或带 `ID-scan owner:` 的审计行
+3. 用该角色开一局混沌局: 奖励/商店/变形全部来自该角色自己的卡库; 无引擎角色专属卡泄漏; 商店无色区仍出 chaos 无色卡.
+4. 变形一次(`PandorasBox` 或 `TransformToRandom`): 同批不出现两张同卡; 日志无 `TransformBatchDedup:` error 行.
+5. 存档 -> 退出 -> 读档: 池身份不变. 期望无 `getter state is not provable` / `commit failed` / `fail closed`.
+   失败判据: 任何 `ChaosBridge:` error 行; 奖励池混入别的角色卡; 同批变形重复卡.
+
+会话 B —— Colorless 回归
+1. 配置 `DefaultPoolMode=Colorless`(或 `PerCharacterOverrides=<ENTRY>=Colorless;`), 重启.
+2. 重复会话 A 第 2-5 步; 期望多出 `pool mode NATIVE -> COLORLESS.`, 奖励/变形走 AA 生成无色池(与 v0.1 同观感).
+   失败判据: 角色拿到别人的角色池(说明门未生效)或日志 `refusing to transition it`.
+
+会话 C —— MP 双端确定性(两份测试副本)
+1. 两端同 mods / 同 ChaosBridge 配置 / 同游戏版本; 房主用 bridged 角色开混沌局, 另一端加入.
+2. 同种子、同样操作(各变形 3 张、各开一次商店).
+3. 期望: 两端卡框/池/变形结果一致; 两端日志 `deterministic pool order applied (N custom pools sorted)` 的 N 相同, `shared-card audit` 行逐字相同.
+   失败判据: 任一审计行不同(仍有未排序来源)或变形结果不同.
+
+### 未做 / 风险
+
+- 未构建, 未运行, 未 push, 未改工坊暂存; 若要发布本轮改动必须重新构建并刷新暂存(当前 `workshop/content/ChaosBridge/` 仍是 0.2.3 旧载荷).
+- 共享 getter 的"两个不同 redirect"分支只有 fail-closed 降级, 未做实例级多 prefix 复用; 真遇到这种角色包再设计.
+- `TransformBatchGate.HasGate` 只比对 `PatchMethod` 不校验 owner(同程序集方法, 风险可忽略, 未改).

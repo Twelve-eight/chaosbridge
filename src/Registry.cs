@@ -43,12 +43,15 @@ internal static class Registry
     // Native<->redirect swaps the owned getter prefix) instead of keeping the
     // process-lifetime first-scan decisions.
     private static readonly ConcurrentDictionary<Type, PoolMode> RegisteredModes = new();
-    // Committed getter -> redirect mode map. This is the single behavioral source
-    // for PoolAssignment prefixes: a prefix redirects only while its getter is
-    // committed to the matching mode here. A stale/left-over physical prefix whose
-    // getter is not committed (or is committed to another mode) is therefore inert
-    // and resolves the native pool - the registry can never be split from behavior
-    // by a failed unpatch or a crashed transaction.
+    // Committed getter -> redirect mode map. It answers one question for a prefix
+    // callback: is this getter bridged at all right now, and to which redirect mode
+    // did the first claimant commit (diagnostics). The behavioral discriminator is
+    // RegisteredModes, keyed by the CONCRETE CHARACTER: a mod may implement the
+    // abstract CharacterModel.CardPool getter once in a shared base class, so one
+    // MethodInfo can serve several characters that need different pool identities.
+    // A stale/left-over physical prefix whose character is not committed to that
+    // mode is inert and resolves the native pool - the registry can never be split
+    // from behavior by a failed unpatch or a crashed transaction.
     private static readonly ConcurrentDictionary<MethodBase, PoolMode> RegisteredGetterModes = new();
     // Active type -> getter, used to remove the matching getter-map entry when a
     // character leaves the registry.
@@ -62,6 +65,7 @@ internal static class Registry
         typeof(MegaCrit.Sts2.Core.Models.Characters.Defect),
         typeof(MegaCrit.Sts2.Core.Models.Characters.Necrobinder),
         typeof(MegaCrit.Sts2.Core.Models.Characters.Regent),
+        typeof(MegaCrit.Sts2.Core.Models.Characters.Fool),
     ];
 
     // Every mode whose prefix can be mounted on a CardPool getter. Probing in this
@@ -90,16 +94,23 @@ internal static class Registry
 
     private static int _getterMapProbeErrors;
 
-    /// <summary>True only when the committed getter-mode map says this exact getter
-    /// is currently committed to <paramref name="mode"/>. Prefix callbacks use this
-    /// as their behavioral gate, so a residual physical prefix can never redirect a
-    /// pool that the committed registry does not claim. Probe failures are reported
-    /// and return false (native pass-through, fail closed).</summary>
-    internal static bool IsRedirectActiveFor(MethodBase getter, PoolMode mode)
+    /// <summary>True only when this exact getter is bridged AND the concrete character
+    /// calling it is committed to <paramref name="mode"/>. Prefix callbacks use this as
+    /// their behavioral gate: the character instance decides, so a getter shared by
+    /// several characters never redirects one of them into another's pool, and a
+    /// residual physical prefix can never redirect a pool the registry does not claim.
+    /// Probe failures are reported and return false (native pass-through, fail closed).</summary>
+    internal static bool IsRedirectActiveFor(MethodBase getter, Type? characterType, PoolMode mode)
     {
+        if (getter == null || characterType == null)
+        {
+            return false;
+        }
         try
         {
-            return RegisteredGetterModes.TryGetValue(getter, out PoolMode committed) && committed == mode;
+            return RegisteredGetterModes.ContainsKey(getter)
+                && RegisteredModes.TryGetValue(characterType, out PoolMode committed)
+                && committed == mode;
         }
         catch (Exception e)
         {
@@ -111,16 +122,24 @@ internal static class Registry
         }
     }
 
-    /// <summary>Committed redirect mode for a getter, or false when the getter is not
-    /// committed to any redirect (Native/Off/unknown). Used by the shared Chaos
-    /// prefix to resolve the pool type from committed state instead of a side table,
-    /// keeping behavior and registry in lockstep.</summary>
-    internal static bool TryGetCommittedRedirectMode(MethodBase getter, out PoolMode mode)
+    /// <summary>Committed redirect mode for this character, or false when the getter is
+    /// not bridged or the character is committed to Native/Off/unknown. Used by the
+    /// shared Chaos prefix to resolve the pool type from committed state instead of a
+    /// side table, keeping behavior and registry in lockstep.</summary>
+    internal static bool TryGetCommittedRedirectMode(MethodBase getter, Type? characterType, out PoolMode mode)
     {
         mode = PoolMode.Native;
+        if (getter == null || characterType == null)
+        {
+            return false;
+        }
         try
         {
-            if (!RegisteredGetterModes.TryGetValue(getter, out PoolMode committed))
+            if (!RegisteredGetterModes.ContainsKey(getter))
+            {
+                return false;
+            }
+            if (!RegisteredModes.TryGetValue(characterType, out PoolMode committed))
             {
                 return false;
             }
@@ -194,8 +213,10 @@ internal static class Registry
     }
 
     /// <summary>
-    /// Register every modded character (AllCharacters minus the engine five) for the
+    /// Register every modded character (AllCharacters minus the engine six) for the
     /// latched run-settings snapshot. Per getter the pass is:
+    ///   0. arbitrate a getter shared by several characters to one deterministic
+    ///      claimant (BuildGetterClaims); siblings commit identity only;
     ///   1. probe the exact live owned-prefix state (mode + side-table target);
     ///   2. remove the old owned prefix (if any) and prove no owned prefix remains;
     ///   3. capture the native pool in that proven-clean window (P1 S7);
@@ -230,6 +251,9 @@ internal static class Registry
         Dictionary<Type, string> decisions = new();
         Dictionary<Type, PoolMode> modeDecisions = new();
         Dictionary<Type, MethodInfo> decisionGetters = new();
+        // Deterministic claimant per CardPool getter (see BuildGetterClaims): physical
+        // getter state is per MethodInfo, while pool identity is per character.
+        Dictionary<MethodBase, (Type Character, string Entry, PoolMode Mode)> getterClaims = BuildGetterClaims(settings);
         // Exact previous getter states for every getter this pass mutates. Used to
         // restore the previous prefix + side table if the pass fails (P1 S5).
         List<GetterRollbackPlan> rollbackPlans = [];
@@ -281,10 +305,22 @@ internal static class Registry
                     ? storedMode
                     : PoolMode.Off;
 
+                // Shared CardPool getters: a mod may implement the abstract getter once in a
+                // shared base class, so several characters can resolve to ONE MethodInfo.
+                // Physical getter state (prefix + side table) is then owned by the
+                // deterministic claimant chosen in BuildGetterClaims; a sibling records its
+                // identity without touching the getter. The sibling decision is applied
+                // after the foreign-owner probe so a getter owned by another bridge is still
+                // deferred for every character that shares it.
+                bool claimed = getterClaims.TryGetValue(getter, out (Type Character, string Entry, PoolMode Mode) claim);
+                bool sibling = claimed && claim.Character != type;
+
                 // 1. Full previous state: which owned prefix (if any) is live right
                 //    now, and which side-table target it maps to. A getter whose owned
-                //    state cannot be proven is left untouched (fail closed).
-                if (!TryProbeOwnedState(type, getter, out PoolMode? previousOwnedMode, out string previousDetail))
+                //    state cannot be proven is left untouched (fail closed). A sibling
+                //    skips this: the prefix on a shared getter belongs to the claimant.
+                PoolMode? previousOwnedMode = null;
+                if (!sibling && !TryProbeOwnedState(type, getter, out previousOwnedMode, out string previousDetail))
                 {
                     failures++;
                     Bootstrap.Log.Error($"ChaosBridge: {type.Name} owned getter state is not provable ({previousDetail}) - leaving it untouched and retrying later.");
@@ -353,6 +389,49 @@ internal static class Registry
                 {
                     failures++;
                     Bootstrap.Log.Error($"ChaosBridge: {type.Name} CardPool owner probe failed - deferring for this pass and retrying.");
+                    continue;
+                }
+
+                // 3b. Shared-getter sibling: the prefix on this getter belongs to the
+                //     deterministic claimant and is gated per character instance, so this
+                //     character commits its identity without a getter transaction. Its
+                //     native pool is deliberately not audited here - reading it would go
+                //     through the claimant's prefix whenever both characters share it.
+                //     Two different redirects cannot share one getter, so the sibling of a
+                //     differing redirect stays NATIVE (its own library) with an explicit
+                //     error instead of silently rotating identities by load order.
+                if (sibling)
+                {
+                    if (mode == PoolMode.Off)
+                    {
+                        removed++;
+                        continue; // excluded: no decision; the claimant owns this getter
+                    }
+                    if (mode is not (PoolMode.Native or PoolMode.Off)
+                        && claim.Mode is not (PoolMode.Native or PoolMode.Off)
+                        && mode != claim.Mode)
+                    {
+                        if (reportChanges)
+                        {
+                            Bootstrap.Log.Error($"ChaosBridge: {type.Name} ({mode}) and {claim.Character.Name} ({claim.Mode}) share the CardPool getter {getter.DeclaringType?.Name}.{getter.Name}; one getter carries one redirect, so {type.Name} stays NATIVE (own library). Deterministic claimant by entry: {claim.Character.Name} ({claim.Entry}).");
+                        }
+                        mode = PoolMode.Native;
+                    }
+                    decisions[type] = entry;
+                    modeDecisions[type] = mode;
+                    decisionGetters[type] = getter;
+                    if (previousMode != mode)
+                    {
+                        modeChanges++;
+                        if (reportChanges)
+                        {
+                            Bootstrap.Log.Info($"ChaosBridge: {type.Name} ({entry}) pool mode {previousMode.ToString().ToUpperInvariant()} -> {mode.ToString().ToUpperInvariant()} (shared getter {getter.DeclaringType?.Name}.{getter.Name}; prefix owned by the claimant).");
+                        }
+                    }
+                    else
+                    {
+                        registered++;
+                    }
                     continue;
                 }
 
@@ -493,6 +572,63 @@ internal static class Registry
     }
 
     /// <summary>
+    /// Pick the single deterministic claimant of every CardPool getter. A mod may
+    /// implement the abstract <see cref="CharacterModel.CardPool"/> getter once in a
+    /// shared base class, so several characters can resolve to one MethodInfo, while
+    /// the physical getter state (prefix + redirect side table) is per MethodInfo.
+    /// The claimant is the character with the ordinally smallest ModelId.Entry - never
+    /// the first one in AllCharacters: that order follows mod loading, which the loader
+    /// does not make stable across machines (docs/knowledge/sts2/systems/mod-loading.md
+    /// 1.5/6.4), so an order-based choice would give two MP clients different pools.
+    /// A failed pre-pass returns an empty map, i.e. every character owns its getter
+    /// (the pre-fix behaviour) and the failure is logged.
+    /// </summary>
+    private static Dictionary<MethodBase, (Type Character, string Entry, PoolMode Mode)> BuildGetterClaims(ChaosBridgeConfig.RunSettings settings)
+    {
+        Dictionary<MethodBase, (Type Character, string Entry, PoolMode Mode)> claims = new();
+        try
+        {
+            foreach (CharacterModel character in ModelDb.AllCharacters)
+            {
+                Type type = character.GetType();
+                if (EngineCharacters.Contains(type))
+                {
+                    continue;
+                }
+                try
+                {
+                    string entry = ModelDb.GetId(type).Entry;
+                    PoolMode mode = ChaosBridgeConfig.MappingFor(entry, settings);
+                    if (mode == PoolMode.Native || mode == PoolMode.Off)
+                    {
+                        continue; // no redirect to claim
+                    }
+                    MethodInfo? getter = AccessTools.PropertyGetter(type, nameof(CharacterModel.CardPool));
+                    if (getter == null)
+                    {
+                        continue;
+                    }
+                    if (!claims.TryGetValue(getter, out (Type Character, string Entry, PoolMode Mode) existing)
+                        || string.CompareOrdinal(entry, existing.Entry) < 0)
+                    {
+                        claims[getter] = (type, entry, mode);
+                    }
+                }
+                catch (Exception e)
+                {
+                    Bootstrap.Log.Error($"ChaosBridge: {type.Name} getter-claim resolution failed ({e.Message}); it keeps its own getter transaction.");
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Bootstrap.Log.Error($"ChaosBridge: getter-claim pre-pass failed ({e.Message}); shared-getter claimants fall back to registration order.");
+            claims.Clear();
+        }
+        return claims;
+    }
+
+    /// <summary>
     /// Probe the exact live owned-prefix state of a getter. Returns true with
     /// <paramref name="ownedMode"/> null when no owned prefix is mounted, or with the
     /// verified redirect mode when exactly one owned prefix + side-table target match.
@@ -511,11 +647,11 @@ internal static class Registry
         {
             if (PoolAssignment.MatchesRedirectTarget(getter, mode))
             {
-                // The committed getter map is the behavioral gate of the mounted
-                // prefix. A physical-owned mode that disagrees with a non-empty
-                // committed entry is a split state; refuse to touch it so a later
+                // The committed per-character mode is the behavioral gate of the mounted
+                // prefix. A physical-owned mode that disagrees with this character's
+                // committed redirect is a split state; refuse to touch it so a later
                 // pass can clean it up without ever redirecting the wrong pool.
-                if (Registry.TryGetCommittedRedirectMode(getter, out PoolMode committed) && committed != mode)
+                if (Registry.TryGetCommittedRedirectMode(getter, characterType, out PoolMode committed) && committed != mode)
                 {
                     detail = $"owned {mode} prefix disagrees with committed mode {committed}";
                     Bootstrap.Log.Error($"ChaosBridge: {characterType.Name} owned prefix {mode} disagrees with committed mode {committed} - refusing to transition it (fail closed).");
@@ -595,15 +731,41 @@ internal static class Registry
                 RegisteredCharacters[pair.Key] = pair.Value;
                 EntryToCharacter[pair.Value] = pair.Key;
                 RegisteredModes[pair.Key] = modeDecisions[pair.Key];
-                // Keep the committed getter map in lockstep: any getter whose entry
-                // changes identity or mode is re-pointed before behavior can read it.
-                if (RegisteredGetters.TryGetValue(pair.Key, out MethodInfo? previousGetter)
-                    && previousGetter != decisionGetters[pair.Key])
-                {
-                    RegisteredGetterModes.TryRemove(previousGetter, out _);
-                }
                 RegisteredGetters[pair.Key] = decisionGetters[pair.Key];
-                RegisteredGetterModes[decisionGetters[pair.Key]] = modeDecisions[pair.Key];
+            }
+            // Publish the bridged-getter map from THIS pass's claims only: a Native/Off
+            // character that shares its getter with a redirected sibling must not erase
+            // the claim (that silently disabled the sibling's redirect), and a getter no
+            // character claims must stop reporting itself as bridged.
+            Dictionary<MethodBase, (Type Character, PoolMode Mode)> claims = new();
+            foreach (KeyValuePair<Type, PoolMode> pair in modeDecisions)
+            {
+                PoolMode mode = pair.Value;
+                if (mode == PoolMode.Native || mode == PoolMode.Off)
+                {
+                    continue;
+                }
+                MethodBase getter = decisionGetters[pair.Key];
+                if (!claims.TryGetValue(getter, out (Type Character, PoolMode Mode) claim))
+                {
+                    claims[getter] = (pair.Key, mode);
+                }
+                else if (claim.Mode != mode && claim.Character != pair.Key)
+                {
+                    // Only reachable when the getter-claim pre-pass could not run: both
+                    // claims then stay, the per-character gate still keeps each character's
+                    // pool correct, but the shared redirect side table tracks a single type,
+                    // so a later mode change may need a restart to re-verify.
+                    Bootstrap.Log.Error($"ChaosBridge: {claim.Character.Name} ({claim.Mode}) and {pair.Key.Name} ({mode}) share the CardPool getter {getter.DeclaringType?.Name}.{getter.Name}; no deterministic claimant was resolved (getter-claim pre-pass unavailable), so both prefixes stay mounted - a later mode change on one of them may need a restart to re-verify.");
+                }
+            }
+            foreach (MethodBase staleGetter in RegisteredGetterModes.Keys.Where(g => !claims.ContainsKey(g)).ToArray())
+            {
+                RegisteredGetterModes.TryRemove(staleGetter, out _);
+            }
+            foreach (KeyValuePair<MethodBase, (Type Character, PoolMode Mode)> claim in claims)
+            {
+                RegisteredGetterModes[claim.Key] = claim.Value.Mode;
             }
             return true;
         }
@@ -744,7 +906,7 @@ internal static class Registry
     /// Rule C (DEVELOP.md section 4.3): duplicate card ids across pools are legal in
     /// the engine but resolve first-wins during CardModel.Pool's ID scan. This audit
     /// reports every shared id between modded native pools and the full engine pool
-    /// set - the five engine character pools plus the seven EngineSharedPoolOrder
+    /// set - the six engine character pools plus the seven EngineSharedPoolOrder
     /// pools (Colorless, Curse, Deprecated, Event, Quest, Status, Token; see
     /// PoolOrder.EngineSharedPoolOrder and DEVELOP.md 2.2/4.3) - naming the winner
     /// per rule B. Informational only: it reads pools and writes log lines, never
@@ -783,6 +945,7 @@ internal static class Registry
             TryAddEngine("DefectCardPool", () => ModelDb.CardPool<DefectCardPool>());
             TryAddEngine("NecrobinderCardPool", () => ModelDb.CardPool<NecrobinderCardPool>());
             TryAddEngine("RegentCardPool", () => ModelDb.CardPool<RegentCardPool>());
+            TryAddEngine("FoolCardPool", () => ModelDb.CardPool<FoolCardPool>());
             TryAddEngine("ColorlessCardPool", () => ModelDb.CardPool<ColorlessCardPool>());
             TryAddEngine("CurseCardPool", () => ModelDb.CardPool<CurseCardPool>());
             TryAddEngine("DeprecatedCardPool", () => ModelDb.CardPool<DeprecatedCardPool>());
@@ -808,6 +971,11 @@ internal static class Registry
                     {
                         continue;
                     }
+                    // HashSet enumeration order follows per-process string hashing, so the
+                    // reported id would differ between two clients holding identical content.
+                    // Order by the stable handle (ModelId.Entry) to make the audit line
+                    // reproducible on both sides of a lobby.
+                    shared.Sort((x, y) => string.CompareOrdinal(x.Entry, y.Entry));
                     totalShared += shared.Count;
                     (string Label, CardPoolModel Pool) winner =
                         PoolOrder.Compare(pools[i].Pool, pools[j].Pool) <= 0 ? (pools[i].Label, pools[i].Pool) : (pools[j].Label, pools[j].Pool);

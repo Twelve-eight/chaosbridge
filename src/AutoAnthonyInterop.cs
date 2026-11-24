@@ -21,6 +21,7 @@ internal static class AutoAnthonyInterop
     private static Type? _generatedCharacterType;
     private static object? _ironcladBoxed;
     private static bool _ironcladErrorLogged;
+    private static bool _ironcladNameMissWarned;
     private static PropertyInfo? _isRunActiveProp;
     private static bool _isRunActiveResolved;
     private static bool _runActiveErrorLogged;
@@ -55,6 +56,7 @@ internal static class AutoAnthonyInterop
         _generatedCharacterType = null;
         _ironcladBoxed = null;
         _ironcladErrorLogged = false;
+        _ironcladNameMissWarned = false;
         _isRunActiveProp = null;
         _isRunActiveResolved = false;
         _runActiveErrorLogged = false;
@@ -126,7 +128,30 @@ internal static class AutoAnthonyInterop
                 {
                     return null;
                 }
-                return _ironcladBoxed = Enum.ToObject(t, 0);
+                // Resolve by NAME, not by numeric value. AA's GeneratedCharacter ordering
+                // is not a contract this mod can observe; a renumbering would silently
+                // rotate the activation carrier of every bridged character (and with it
+                // the pool AA generates and the save snapshot identity). The numeric
+                // fallback is only reached when AA has no such member at all, and it is
+                // logged.
+                if (Enum.TryParse(t, "Ironclad", ignoreCase: false, out object? byName)
+                    && byName != null
+                    && Enum.IsDefined(t, byName))
+                {
+                    return _ironcladBoxed = byName;
+                }
+                if (!_ironcladNameMissWarned)
+                {
+                    _ironcladNameMissWarned = true;
+                    Bootstrap.Log.Error($"ChaosBridge: AutoAnthony {t.FullName} has no 'Ironclad' member; falling back to numeric value 0 as the activation carrier.");
+                }
+                object boxed = Enum.ToObject(t, 0);
+                if (!Enum.IsDefined(t, boxed))
+                {
+                    Bootstrap.Log.Error($"ChaosBridge: AutoAnthony {t.FullName} has no defined value 0 either; the character bridge has no carrier and stays inactive.");
+                    return null;
+                }
+                return _ironcladBoxed = boxed;
             }
             catch (Exception e)
             {
@@ -205,17 +230,25 @@ internal static class AutoAnthonyInterop
         {
             try
             {
-                _cardPoolOpenGeneric = typeof(ModelDb)
+                // Reflection enumeration order is unspecified, so never take "the first
+                // match": accept the target only when exactly one overload matches.
+                List<MethodInfo> candidates = typeof(ModelDb)
                     .GetMethods(BindingFlags.Public | BindingFlags.Static)
-                    .FirstOrDefault(m => m.Name == nameof(ModelDb.CardPool)
+                    .Where(m => m.Name == nameof(ModelDb.CardPool)
                         && m.IsGenericMethodDefinition
-                        && m.GetParameters().Length == 0);
-                // The reflection enumeration succeeded; a missing method is stable
-                // for this process, while an exception below stays retryable.
+                        && m.GetParameters().Length == 0)
+                    .ToList();
+                // The reflection enumeration succeeded; a missing or ambiguous method is
+                // stable for this process, while an exception below stays retryable.
                 _cardPoolResolved = true;
-                if (_cardPoolOpenGeneric == null)
+                _cardPoolOpenGeneric = candidates.Count == 1 ? candidates[0] : null;
+                if (candidates.Count == 0)
                 {
                     Bootstrap.Log.Error("ChaosBridge: ModelDb.CardPool<T> generic method was not found; optional pool redirect is inactive.");
+                }
+                else if (candidates.Count > 1)
+                {
+                    Bootstrap.Log.Error($"ChaosBridge: ModelDb.CardPool<T> is ambiguous ({candidates.Count} zero-parameter generic overloads); refusing to guess, optional pool redirect is inactive.");
                 }
             }
             catch (Exception e)
