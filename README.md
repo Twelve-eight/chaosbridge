@@ -115,21 +115,22 @@ Config is local — see the multiplayer note.
 
 ## Requirements
 
-- Auto-Anthonyology (without it, the bridge part is inactive; the pool-order
-  fix still applies)
+- **Current Version**: `0.2.5` (rebuilt & verified against Slay the Spire 2 **`v0.114.0`**, `min_game_version: 0.111.0`)
+- **Steam Workshop**: [3801304105](https://steamcommunity.com/sharedfiles/filedetails/?id=3801304105)
+- **Manual Install**: download the latest zip from [GitHub Releases](https://github.com/Twelve-eight/chaosbridge/releases) and extract into `<Slay the Spire 2>/mods/` (avoid enabling both Workshop and local copies simultaneously).
+- Auto-Anthonyology (without it, the bridge part is inactive; the pool-order fix still applies)
 - BaseLib ≥ 3.4.5
-- Slay the Spire 2 ≥ 0.111.0
+- Slay the Spire 2 ≥ 0.111.0 (rebuilt & verified on `v0.114.0`)
 
 ## Build
 
-```
-cd chaosbridge
-dotnet build -c Release
+```bash
+dotnet build ChaosBridge.csproj -c Release \
+  -p:Sts2Path="<path-to-Slay-the-Spire-2>" \
+  -p:CopyToModsFolderOnBuild=false
 ```
 
-Deploys to the game's `mods/ChaosBridge/` folder. The AutoAnthony compile-time
-reference lives in `.tmp/interop-refs/AutoAnthony.dll` (copied from the
-workshop install); without it the mod builds as a stub (pool-order fix only).
+The optional AutoAnthony compile-time reference lives in `.tmp/interop-refs/AutoAnthony.dll` (copied from a local workshop install); without it the mod builds as a stub (pool-order fix only).
 
 ## Multiplayer note
 
