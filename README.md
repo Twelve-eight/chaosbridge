@@ -1,6 +1,12 @@
-# ChaosBridge
+# ChaosBridge（混沌桥 — 东尼算法模组角色兼容）
 
-Universal Auto-Anthonyology character compatibility for Slay the Spire 2.
+Universal [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028) character compatibility for Slay the Spire 2.
+
+> **简体中文简介**：[Auto-Anthonyology（东尼算法）](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028) 的通用模组角色兼容层。让任意 BaseLib 模组角色在混沌局中保持各自独立卡池，并提供跨机器确定性卡池排序与同批次变形去重（如潘多拉魔盒不再抽出重复卡牌）。未安装 Auto-Anthonyology 时桥接功能自动休眠，无副作用。
+
+- **Current Version**: `0.2.5` (rebuilt & verified against Slay the Spire 2 **`v0.114.0`**, `min_game_version: 0.111.0`)
+- **Steam Workshop**: [3801304105](https://steamcommunity.com/sharedfiles/filedetails/?id=3801304105)
+- **Dependencies**: [BaseLib](https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127) `>= 3.4.5` ([GitHub Releases](https://github.com/Alchyr/BaseLib-StS2/releases)); optional [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028)
 
 ## What it does (v0.2)
 
@@ -50,7 +56,7 @@ ChaosBridge never creates duplicate-id pools itself.
 ## Coexistence
 
 A character whose `CardPool` getter is already patched by another bridge
-(e.g. Spire1's built-in interop for its own characters) is skipped —
+(e.g. [Spire1](https://github.com/Twelve-eight/sts2-spire1)'s built-in interop for its own characters) is skipped —
 first bridge wins, logged as `deferring`. ChaosBridge then only claims
 characters nobody else owns.
 
@@ -73,7 +79,7 @@ Settings → Mod Settings → ChaosBridge:
   `Off` excludes every non-overridden modded character.
 - `PerCharacterOverrides`: `"ENTRY=MODE;ENTRY2=MODE2"` — per-character
   override of the pool mode (entry as printed at registration, e.g.
-  `SPIRE1-WATCHER=Colorless`).
+  `SPIRE1-IRONCLAD=Colorless`).
 - `EnableForAllModdedCharacters` (default on): master switch from v0.1;
   off = characters without an explicit override are excluded.
 - `EnableChaosBridge` (default on): master switch. Off disables every
@@ -113,16 +119,20 @@ What "off" means per group:
 
 Config is local — see the multiplayer note.
 
+## 安装 / Installation
+
+- **Steam 创意工坊**：订阅 [ChaosBridge](https://steamcommunity.com/sharedfiles/filedetails/?id=3801304105)、[BaseLib](https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127) 与（可选）[Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028)。
+- **手动安装（GitHub Releases）**：从本仓库 [Releases](https://github.com/Twelve-eight/chaosbridge/releases) 下载最新压缩包，解压至 `<Slay the Spire 2>/mods/`，得到 `mods/ChaosBridge/{ChaosBridge.dll,ChaosBridge.json}`（**请勿**同时启用工坊版与手动本地版，以免双加载冲突）。
+
 ## Requirements
 
-- **Current Version**: `0.2.5` (rebuilt & verified against Slay the Spire 2 **`v0.114.0`**, `min_game_version: 0.111.0`)
-- **Steam Workshop**: [3801304105](https://steamcommunity.com/sharedfiles/filedetails/?id=3801304105)
-- **Manual Install**: download the latest zip from [GitHub Releases](https://github.com/Twelve-eight/chaosbridge/releases) and extract into `<Slay the Spire 2>/mods/` (avoid enabling both Workshop and local copies simultaneously).
-- Auto-Anthonyology (without it, the bridge part is inactive; the pool-order fix still applies)
-- BaseLib ≥ 3.4.5
+- [BaseLib](https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127) ≥ 3.4.5 ([GitHub Releases](https://github.com/Alchyr/BaseLib-StS2/releases))
+- [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028) (optional runtime soft dependency; without it, the bridge stays inactive and only deterministic pool ordering applies)
 - Slay the Spire 2 ≥ 0.111.0 (rebuilt & verified on `v0.114.0`)
 
-## Build
+## Building from source
+
+Requires the **.NET 9 SDK** and a local Slay the Spire 2 install (`sts2.dll` / `0Harmony.dll`). Auto-Anthonyology is a runtime-only soft dependency accessed purely via reflection — **no `AutoAnthony.dll` is needed at build time**.
 
 ```bash
 dotnet build ChaosBridge.csproj -c Release \
@@ -130,7 +140,7 @@ dotnet build ChaosBridge.csproj -c Release \
   -p:CopyToModsFolderOnBuild=false
 ```
 
-The optional AutoAnthony compile-time reference lives in `.tmp/interop-refs/AutoAnthony.dll` (copied from a local workshop install); without it the mod builds as a stub (pool-order fix only).
+Output: `.godot/mono/temp/bin/Release/ChaosBridge.dll` alongside `ChaosBridge.json`.
 
 ## Multiplayer note
 
@@ -149,42 +159,9 @@ stable keys — engine array order and `ModelId.Entry` — and the dedup sampler
 draws the same number of RNG values as vanilla. Diverging settings are not
 reconciled automatically.
 
-## Verified
+> **Tip**: You can use [MpConfigSync](https://github.com/Twelve-eight/sts2-mpconfigsync) to automatically sync the host's BaseLib mod settings to all peers at run start.
 
-Each line states exactly what has been observed; nothing else is claimed.
+## Verification Scope
 
-- Engine contract (checked against the decompiled 0.111.0 sources, 2026-10-26):
-  `ModelDb.AllCardPools` is `AllCharacterCardPools.Concat(AllSharedCardPools).Distinct()`
-  and both pool getters short-circuit from the private `_allCardPools` /
-  `_allCharacterCardPools` fields, so writing the sorted sequence back into those
-  fields is the only fix that survives the second read; `CardModel.Pool` resolves
-  duplicate ids first-wins over that sequence; the engine orders are Ironclad,
-  Silent, Regent, Necrobinder, Defect and Colorless, Curse, Deprecated, Event,
-  Quest, Status, Token; `CharacterModel.CardPool` is abstract, so every character
-  has a real override to patch.
-- Build: the 0.2.2 Release build was clean (0 warnings, 2026-09-30). The 0.2.3
-  payload was built from b3fc265 on 2026-10-20; its warning count was not
-  recorded, and no build was run for the 2026-10-26 review.
-- Live smoke, seed CB2901 (2026-09-04, v0.2.0 payload; install with Spire1 +
-  workshop Watcher + Mesugaki): registration audit as designed — 4 characters
-  deferred to Spire1's bridge, `SPIRE1-WATCHER` claimed `pool NATIVE (own
-  library)`, `deterministic pool order applied (5 custom pools sorted)`,
-  shared-card audit clean; an engine-character chaos run (Silent) was unaffected.
-  That run predates the 0.2.2 reflection cutover and the 0.2.3 behaviour groups.
-- Behaviour checks that are argued statically, not observed live (2026-10-26):
-  - transform sampling consumes exactly one `Rng` draw per card (`Rng.NextItem`
-    fast-paths an array and calls `NextInt` once), the same as vanilla, and the
-    exclusion filter is applied to the vanilla option list without re-filtering —
-    so dedup cannot shift the RNG stream, only the picked index;
-  - the pool order is a total order on cross-machine-stable keys (engine array
-    position for engine pools, `ModelId.Entry` ordinal otherwise; mod load order
-    is a PriorityQueue heap order and is never used as a tie-break).
-- NOT verified yet (needs a live session):
-  - NATIVE end-to-end with a ChaosBridge-owned selectable character under the
-    0.2.3 payload (the current install has no selectable unclaimed modded
-    character; it needs Spire1 temporarily stashed, or a third-party character
-    mod installed) — checklist in DEVLOG.md.
-  - v0.1 behaviour regression (Colorless mode) under 0.2.3.
-  - Multiplayer: two clients, same seed, bridged character — identical pools,
-    transform results and save identity.
-  - An install without Auto-Anthonyology (the soft-dependency path since 0.2.2).
+- **`v0.2.5` on Slay the Spire 2 `v0.114.0`**: Release build passes cleanly against `v0.114.0` (`sts2.dll`) with zero compile-time Auto-Anthonyology assembly reference; loads cleanly to main menu alongside BaseLib `3.4.8` and companion mods.
+- **Still pending live playtest coverage**: full end-to-end multiplayer runs with a ChaosBridge-claimed third-party modded character and `Colorless` override regression tests (see `DEVLOG.md` for detailed engineering logs).
