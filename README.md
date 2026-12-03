@@ -4,7 +4,7 @@ Universal [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails
 
 > **简体中文简介**：[Auto-Anthonyology（东尼算法）](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028) 的通用模组角色兼容层。让任意 BaseLib 模组角色在混沌局中保持各自独立卡池，并提供跨机器确定性卡池排序与同批次变形去重（如潘多拉魔盒不再抽出重复卡牌）。未安装 Auto-Anthonyology 时桥接功能自动休眠，无副作用。
 
-- **Current Version**: `0.2.5` (rebuilt & verified against Slay the Spire 2 **`v0.114.0`**, `min_game_version: 0.111.0`)
+- **Current Version**: `0.2.5` (built & verified against Slay the Spire 2 **`v0.114.0`**; `min_game_version: 0.111.0` is retained from earlier releases and **has not been runtime-verified on pre-`0.114.0` hosts (`[U]`)** — players on older game builds should upgrade to `v0.114.0` if load issues occur)
 - **Steam Workshop**: [3801304105](https://steamcommunity.com/sharedfiles/filedetails/?id=3801304105)
 - **Dependencies**: [BaseLib](https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127) `>= 3.4.5` ([GitHub Releases](https://github.com/Alchyr/BaseLib-StS2/releases)); optional [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028)
 
@@ -128,7 +128,7 @@ Config is local — see the multiplayer note.
 
 - [BaseLib](https://steamcommunity.com/sharedfiles/filedetails/?id=3737335127) ≥ 3.4.5 ([GitHub Releases](https://github.com/Alchyr/BaseLib-StS2/releases))
 - [Auto-Anthonyology](https://steamcommunity.com/sharedfiles/filedetails/?id=3786611028) (optional runtime soft dependency; without it, the bridge stays inactive and only deterministic pool ordering applies)
-- Slay the Spire 2 ≥ 0.111.0 (rebuilt & verified on `v0.114.0`)
+- Slay the Spire 2 `v0.114.0` (built & verified on `v0.114.0`; `manifest` `min_game_version: 0.111.0` is retained from earlier releases and unverified on pre-`0.114.0` hosts `[U]`)
 
 ## Building from source
 
